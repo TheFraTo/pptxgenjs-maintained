@@ -1,12 +1,18 @@
 {
-	"name": "pptxgenjs",
-	"version": "4.0.1",
+	"name": "pptxgenjs-maintained",
+	"version": "4.1.0",
 	"author": {
 		"name": "Brent Ely",
 		"url": "https://github.com/gitbrent/"
 	},
-	"description": "Create JavaScript PowerPoint Presentations",
-	"homepage": "https://gitbrent.github.io/PptxGenJS/",
+	"description": "Create PowerPoint presentations in JavaScript. A maintained version of PptxGenJS (not the official project)",
+	"homepage": "https://github.com/TheFraTo/pptxgenjs-maintained#readme",
+	"contributors": [
+		{
+			"name": "TheFraTo",
+			"url": "https://github.com/TheFraTo"
+		}
+	],
 	"license": "MIT",
 	"exports": {
 		"import": {
@@ -33,6 +39,7 @@
 		"typecheck": "tsc --noEmit -p .",
 		"lint": "eslint src",
 		"test": "npm run build --silent && node --test",
+		"prepublishOnly": "npm run lint && npm run typecheck && npm run ship && npm test",
 		"test:openxml": "npm run build --silent && node tests/openxml/generate.mjs && dotnet run --project tests/openxml -- tests/openxml/decks"
 	},
 	"browser": {
@@ -63,9 +70,10 @@
 	},
 	"repository": {
 		"type": "git",
-		"url": "git+https://github.com/gitbrent/PptxGenJS.git"
+		"url": "git+https://github.com/TheFraTo/pptxgenjs-maintained.git"
 	},
 	"keywords": [
+		"pptxgenjs",
 		"es6-powerpoint",
 		"html-to-powerpoint",
 		"javascript-create-powerpoint",
@@ -87,6 +95,6 @@
 		"typescript-powerpoint"
 	],
 	"bugs": {
-		"url": "https://github.com/gitbrent/PptxGenJS/issues"
+		"url": "https://github.com/TheFraTo/pptxgenjs-maintained/issues"
 	}
 }

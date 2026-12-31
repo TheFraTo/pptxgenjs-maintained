@@ -6,7 +6,6 @@ import {
 	BULLET_TYPES,
 	CRLF,
 	DEF_BULLET_MARGIN,
-	DEF_CELL_MARGIN_IN,
 	DEF_PRES_LAYOUT_NAME,
 	DEF_TEXT_GLOW,
 	DEF_TEXT_SHADOW,
@@ -27,7 +26,6 @@ import {
 	ShadowProps,
 	SlideLayout,
 	TableCell,
-	TableCellProps,
 	TextProps,
 	TextPropsOptions,
 } from './core-interfaces'
@@ -38,6 +36,7 @@ import {
 	createShadowElement,
 	encodeXmlEntities,
 	genXmlColorSelection,
+	getCellMarginEmu,
 	getSmartParseNumber,
 	getUuid,
 	inch2Emu,
@@ -115,19 +114,6 @@ const RADIUS_ADJUSTMENTS: Record<string, string> = {
 	snip2DiagRect: 'adj1',
 	snip2SameRect: 'adj1',
 	snipRoundRect: 'adj1',
-}
-
-/**
- * Cell margin (TRBL) from a number or an array. Anything else would end up as `NaN` in the file, so use the default margin instead
- * @param {TableCellProps['margin']} margin - margin option
- * @return {number[]} four numbers
- */
-function getCellMargin (margin: TableCellProps['margin']): number[] {
-	const sides = [0, 1, 2, 3].map(idx => {
-		const side = Array.isArray(margin) ? margin[idx] : typeof margin === 'number' ? margin : null
-		return side === null || side === undefined ? NaN : Number(side)
-	})
-	return sides.every(side => isNaN(side)) ? DEF_CELL_MARGIN_IN : sides.map(side => side || 0)
 }
 
 /**
@@ -351,9 +337,9 @@ function slideObjectToXml (slide: PresSlide | SlideLayout): string {
 						})
 
 						const cellValign = cellOpts.valign
-							? ` anchor="${cellOpts.valign.replace(/^c$/i, 'ctr').replace(/^m$/i, 'ctr').replace('center', 'ctr').replace('middle', 'ctr').replace('top', 't').replace('btm', 'b').replace('bottom', 'b')}"`
+							? ` anchor="${encodeXmlEntities(cellOpts.valign.replace(/^c$/i, 'ctr').replace(/^m$/i, 'ctr').replace('center', 'ctr').replace('middle', 'ctr').replace('top', 't').replace('btm', 'b').replace('bottom', 'b'))}"`
 							: ''
-						const cellTextDir = (cellOpts.textDirection && cellOpts.textDirection !== 'horz') ? ` vert="${cellOpts.textDirection}"` : ''
+						const cellTextDir = (cellOpts.textDirection && cellOpts.textDirection !== 'horz') ? ` vert="${encodeXmlEntities(cellOpts.textDirection)}"` : ''
 
 						let fillColor =
 							cell._optImp?.fill?.color
@@ -364,21 +350,8 @@ function slideObjectToXml (slide: PresSlide | SlideLayout): string {
 						fillColor = fillColor || cellOpts.fill ? cellOpts.fill : ''
 						const cellFill = fillColor ? genXmlColorSelection(fillColor) : ''
 
-						const cellMargin = getCellMargin(cellOpts.margin)
-						/** FUTURE: DEPRECATED:
-						 * - Backwards-Compat: Oops! Discovered we were still using points for cell margin before v3.8.0 (UGH!)
-						 * - We cant introduce a breaking change before v4.0, so...
-						 */
-						let cellMarginXml = ''
-						if (cellMargin.some(margin => margin >= 1)) {
-							cellMarginXml = ` marL="${valToPts(cellMargin[3])}" marR="${valToPts(cellMargin[1])}" marT="${valToPts(cellMargin[0])}" marB="${valToPts(
-								cellMargin[2]
-							)}"`
-						} else {
-							cellMarginXml = ` marL="${inch2Emu(cellMargin[3])}" marR="${inch2Emu(cellMargin[1])}" marT="${inch2Emu(cellMargin[0])}" marB="${inch2Emu(
-								cellMargin[2]
-							)}"`
-						}
+						const [marT, marR, marB, marL] = getCellMarginEmu(cellOpts.margin)
+						const cellMarginXml = ` marL="${marL}" marR="${marR}" marT="${marT}" marB="${marB}"`
 
 						// FUTURE: Cell NOWRAP property (textwrap: add to a:tcPr (horzOverflow="overflow" or whatever options exist)
 
@@ -528,7 +501,7 @@ function slideObjectToXml (slide: PresSlide | SlideLayout): string {
 					strSlideXml += '</a:pathLst>'
 					strSlideXml += '</a:custGeom>'
 				} else {
-					strSlideXml += '<a:prstGeom prst="' + slideItemObj.shape + '"><a:avLst>'
+					strSlideXml += '<a:prstGeom prst="' + encodeXmlEntities(slideItemObj.shape) + '"><a:avLst>'
 					if (slideItemObj.options.rectRadius) {
 						// NOTE: An adjustment that the shape does not have triggers "needs repair"
 						const adjName = RADIUS_ADJUSTMENTS[slideItemObj.shape]
@@ -555,9 +528,9 @@ function slideObjectToXml (slide: PresSlide | SlideLayout): string {
 				if (slideItemObj.options.line) {
 					strSlideXml += slideItemObj.options.line.width ? `<a:ln w="${valToPts(slideItemObj.options.line.width)}">` : '<a:ln>'
 					if (slideItemObj.options.line.color) strSlideXml += genXmlColorSelection(slideItemObj.options.line)
-					if (slideItemObj.options.line.dashType) strSlideXml += `<a:prstDash val="${slideItemObj.options.line.dashType}"/>`
-					if (slideItemObj.options.line.beginArrowType) strSlideXml += `<a:headEnd type="${slideItemObj.options.line.beginArrowType}"/>`
-					if (slideItemObj.options.line.endArrowType) strSlideXml += `<a:tailEnd type="${slideItemObj.options.line.endArrowType}"/>`
+					if (slideItemObj.options.line.dashType) strSlideXml += `<a:prstDash val="${encodeXmlEntities(slideItemObj.options.line.dashType)}"/>`
+					if (slideItemObj.options.line.beginArrowType) strSlideXml += `<a:headEnd type="${encodeXmlEntities(slideItemObj.options.line.beginArrowType)}"/>`
+					if (slideItemObj.options.line.endArrowType) strSlideXml += `<a:tailEnd type="${encodeXmlEntities(slideItemObj.options.line.endArrowType)}"/>`
 					// FUTURE: `endArrowSize` < a: headEnd type = "arrow" w = "lg" len = "lg" /> 'sm' | 'med' | 'lg'(values are 1 - 9, making a 3x3 grid of w / len possibilities)
 					strSlideXml += '</a:ln>'
 				}
@@ -751,7 +724,7 @@ function slideObjectToXml (slide: PresSlide | SlideLayout): string {
 			strSlideXml += ` bIns="${valToPts(slide._slideNumberProps.margin || 0)}"`
 		}
 		if (slide._slideNumberProps.valign) {
-			strSlideXml += ` anchor="${slide._slideNumberProps.valign.replace('top', 't').replace('middle', 'ctr').replace('bottom', 'b')}"`
+			strSlideXml += ` anchor="${encodeXmlEntities(slide._slideNumberProps.valign.replace('top', 't').replace('middle', 'ctr').replace('bottom', 'b'))}"`
 		}
 		strSlideXml += '/>'
 		strSlideXml += '  <a:lstStyle><a:lvl1pPr>'
@@ -798,7 +771,7 @@ function slideObjectRelationsToXml (slide: PresSlide | SlideLayout, defaultRels:
 		lastRid = Math.max(lastRid, rel.rId)
 		if (rel.type.toLowerCase().includes('hyperlink')) {
 			if (rel.data === 'slide') {
-				strXml += `<Relationship Id="rId${rel.rId}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide" Target="../slides/slide${rel.Target}.xml"/>`
+				strXml += `<Relationship Id="rId${rel.rId}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide" Target="../slides/slide${encodeXmlEntities(rel.Target)}.xml"/>`
 			} else {
 				strXml += `<Relationship Id="rId${rel.rId}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink" Target="${rel.Target}" TargetMode="External"/>`
 			}
@@ -904,7 +877,7 @@ function genXmlParagraphProperties (textObj: ISlideObject | TextProps, isDefault
 			if (textObj.options.bullet.type?.toString().toLowerCase() === 'number') {
 				paragraphPropXml += ` marL="${textObj.options.indentLevel && textObj.options.indentLevel > 0 ? bulletMarL + bulletMarL * textObj.options.indentLevel : bulletMarL
 				}" indent="-${bulletMarL}"`
-				strXmlBullet = `<a:buSzPct val="100000"/><a:buFont typeface="+mj-lt"/><a:buAutoNum type="${textObj.options.bullet.style || 'arabicPeriod'}" startAt="${textObj.options.bullet.numberStartAt || textObj.options.bullet.startAt || '1'
+				strXmlBullet = `<a:buSzPct val="100000"/><a:buFont typeface="+mj-lt"/><a:buAutoNum type="${encodeXmlEntities(textObj.options.bullet.style) || 'arabicPeriod'}" startAt="${Math.round(Number(textObj.options.bullet.numberStartAt || textObj.options.bullet.startAt)) || 1
 				}"/>`
 			} else if (textObj.options.bullet.characterCode) {
 				let bulletCode = `&#x${textObj.options.bullet.characterCode};`
@@ -948,7 +921,7 @@ function genXmlParagraphProperties (textObj: ISlideObject | TextProps, isDefault
 
 		// OPTION: tabStops
 		if (textObj.options.tabStops && Array.isArray(textObj.options.tabStops)) {
-			const tabStopsXml = textObj.options.tabStops.map(stop => `<a:tab pos="${inch2Emu(stop.position || 1)}" algn="${stop.alignment || 'l'}"/>`).join('')
+			const tabStopsXml = textObj.options.tabStops.map(stop => `<a:tab pos="${inch2Emu(stop.position || 1)}" algn="${encodeXmlEntities(stop.alignment) || 'l'}"/>`).join('')
 			strXmlTabStops = `<a:tabLst>${tabStopsXml}</a:tabLst>`
 		}
 
@@ -978,12 +951,12 @@ function genXmlTextRunProperties (opts: ObjectOptions | TextPropsOptions, isDefa
 	runProps += opts?.bold ? ` b="${opts.bold ? '1' : '0'}"` : ''
 	runProps += opts?.italic ? ` i="${opts.italic ? '1' : '0'}"` : ''
 
-	runProps += opts?.strike ? ` strike="${typeof opts.strike === 'string' ? opts.strike : 'sngStrike'}"` : ''
+	runProps += opts?.strike ? ` strike="${typeof opts.strike === 'string' ? encodeXmlEntities(opts.strike) : 'sngStrike'}"` : ''
 	if (typeof opts.underline === 'object' && opts.underline?.style) {
-		runProps += ` u="${opts.underline.style}"`
+		runProps += ` u="${encodeXmlEntities(opts.underline.style)}"`
 	} else if (typeof opts.underline === 'string') {
 		// DEPRECATED: opts.underline is an object as of v3.5.0
-		runProps += ` u="${String(opts.underline)}"`
+		runProps += ` u="${encodeXmlEntities(opts.underline)}"`
 	} else if (opts.hyperlink) {
 		runProps += ' u="sng"'
 	}
@@ -1101,7 +1074,7 @@ function genXmlBodyProperties (slideObject: ISlideObject | TableCell): string {
 
 		// D: Add anchorPoints
 		if (slideObject.options._bodyProp.anchor) bodyProperties += ' anchor="' + slideObject.options._bodyProp.anchor + '"' // VALS: [t,ctr,b]
-		if (slideObject.options._bodyProp.vert) bodyProperties += ' vert="' + slideObject.options._bodyProp.vert + '"' // VALS: [eaVert,horz,mongolianVert,vert,vert270,wordArtVert,wordArtVertRtl]
+		if (slideObject.options._bodyProp.vert) bodyProperties += ' vert="' + encodeXmlEntities(slideObject.options._bodyProp.vert) + '"' // VALS: [eaVert,horz,mongolianVert,vert,vert270,wordArtVert,wordArtVertRtl]
 
 		// E: Close <a:bodyPr element
 		bodyProperties += '>'
@@ -1121,12 +1094,14 @@ function genXmlBodyProperties (slideObject: ISlideObject | TableCell): string {
 		}
 		//
 		// DEPRECATED: below (@deprecated v3.3.0)
-		if (slideObject.options.shrinkText) bodyProperties += '<a:normAutofit/>' // MS-PPT > Format shape > Text Options: "Shrink text on overflow"
+		// NOTE: there can only be one kind of fit, so these only count when `fit` is not used
+		const hasFit = ['shrink', 'resize'].includes(slideObject.options.fit)
+		if (slideObject.options.shrinkText && !hasFit) bodyProperties += '<a:normAutofit/>' // MS-PPT > Format shape > Text Options: "Shrink text on overflow"
 		/* DEPRECATED: below (@deprecated v3.3.0)
 		 * MS-PPT > Format shape > Text Options: "Resize shape to fit text" [spAutoFit]
 		 * NOTE: Use of '<a:noAutofit/>' in lieu of '' below causes issues in PPT-2013
 		 */
-		bodyProperties += slideObject.options._bodyProp.autoFit ? '<a:spAutoFit/>' : ''
+		bodyProperties += slideObject.options._bodyProp.autoFit && !hasFit && !slideObject.options.shrinkText ? '<a:spAutoFit/>' : ''
 
 		// LAST: Close _bodyProp
 		bodyProperties += '</a:bodyPr>'
@@ -1236,11 +1211,13 @@ export function genXmlTextBody (slideObj: ISlideObject | TableCell): string {
 	// STEP 5: Group textObj into lines by checking for lineBreak, bullets, alignment change, etc.
 	const arrLines: TextProps[][] = []
 	let arrTexts: TextProps[] = []
+	// NOTE: with `align`, texts that use `breakLine` choose their own paragraphs: a bullet can be made of several runs
+	const hasBreakLine = arrTextObjects.some(textObj => textObj.options.breakLine)
 	arrTextObjects.forEach((textObj, idx) => {
 		// A: Align or Bullet trigger new line
 		if (arrTexts.length > 0 && (textObj.options.align || opts.align)) {
 			// Only start a new paragraph when align *changes*, or for each bullet
-			if (textObj.options.bullet || textObj.options.align !== arrTextObjects[idx - 1].options.align) {
+			if ((textObj.options.bullet && !hasBreakLine) || textObj.options.align !== arrTextObjects[idx - 1].options.align) {
 				arrLines.push(arrTexts)
 				arrTexts = []
 			}

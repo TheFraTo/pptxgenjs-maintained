@@ -26,6 +26,7 @@ Where a pull request that was open on the original project fixed the same proble
 - Shadows: inner shadows of shapes ([PR 1455](https://github.com/gitbrent/PptxGenJS/pull/1455) by [dxsun97](https://github.com/dxsun97)), negative offsets, theme colors, colors with a hash
 - Shapes: usual names such as `oval` ([PR 1562](https://github.com/gitbrent/PptxGenJS/pull/1562) by [namankumarchotia-jpg](https://github.com/namankumarchotia-jpg)), `rectRadius` on shapes that have no radius, negative sizes
 - Images: proportions when only one side is above 100
+- Text: a link on a text box made of several runs, `fit` together with `autoFit`
 - Tables: rows with missing cells, `rowspan` past the last row, margins that are not a number ([PR 1457](https://github.com/gitbrent/PptxGenJS/pull/1457) by [rupivbluegreen](https://github.com/rupivbluegreen)), links of auto-paged tables
 - Charts: elements that a type of chart does not have or in the wrong order, empty points, values out of range (gap, overlap, hole, marker size, log scale), 3D bars with `valAxes`
 - Charts: axes without their counterpart ([PR 1540](https://github.com/gitbrent/PptxGenJS/pull/1540) by [vhinayindia](https://github.com/vhinayindia)), combo charts with a scatter chart, with a secondary axis, or with series colors ([PR 1563](https://github.com/gitbrent/PptxGenJS/pull/1563) by [namankumarchotia-jpg](https://github.com/namankumarchotia-jpg))
@@ -35,12 +36,12 @@ Where a pull request that was open on the original project fixed the same proble
 
 - Writing a presentation twice, or using an options object for several calls, changed shadows, tables and options ([PR 1538](https://github.com/gitbrent/PptxGenJS/pull/1538) by [vhinayindia](https://github.com/vhinayindia), [PR 1541](https://github.com/gitbrent/PptxGenJS/pull/1541) by [vhinayindia](https://github.com/vhinayindia))
 - Text: `bullet: { type: 'bullet' }` ([PR 1457](https://github.com/gitbrent/PptxGenJS/pull/1457) by [rupivbluegreen](https://github.com/rupivbluegreen)), bullets in an aligned text, zeros in shadows, `rtlMode` and `tabStops` of a text box, `highlight` and `glow` without a color
-- Tables: auto-paged slides stay in the section of the table ([PR 1569](https://github.com/gitbrent/PptxGenJS/pull/1569) by [RealBhupesh](https://github.com/RealBhupesh)), width of merged cells when paging, margins in points that start with a zero
+- Tables: auto-paged slides stay in the section of the table ([PR 1569](https://github.com/gitbrent/PptxGenJS/pull/1569) by [RealBhupesh](https://github.com/RealBhupesh)), width of merged cells when paging, tables that start at the bottom of a slide, margins in points that start with a zero
 - Charts: zeros were missing from the workbook, categories with several levels were in the wrong cells
 - Charts: simple categories are written as such, which Google Slides needs ([PR 1560](https://github.com/gitbrent/PptxGenJS/pull/1560) by [namankumarchotia-jpg](https://github.com/namankumarchotia-jpg), [PR 1465](https://github.com/gitbrent/PptxGenJS/pull/1465) by [eliasaronson](https://github.com/eliasaronson), [PR 1273](https://github.com/gitbrent/PptxGenJS/pull/1273) by [christiankiely](https://github.com/christiankiely))
 - Charts: number format of the X axis of scatter charts ([PR 1438](https://github.com/gitbrent/PptxGenJS/pull/1438) by [Ben-vD](https://github.com/Ben-vD)), font of the labels of scatter charts ([PR 1459](https://github.com/gitbrent/PptxGenJS/pull/1459) by [rupivbluegreen](https://github.com/rupivbluegreen)) and of pie charts ([PR 1559](https://github.com/gitbrent/PptxGenJS/pull/1559) by [namankumarchotia-jpg](https://github.com/namankumarchotia-jpg))
 - Charts: `outEnd` labels on clustered bars, theme colors in grid lines and data points, random colors when there are more series than colors
-- Media: `http:` addresses and redirects in Node.js; an SVG loaded from a path in Node.js had an invalid preview image; SVG data without `data:` in browsers
+- Media: `http:` addresses and redirects in Node.js; SVG data in Node.js (LibreOffice showed a broken image) and SVG data without `data:` in browsers
 - `write()` honours `compression`, `writeFile()` works without arguments
 - Package: `import` works in every version of Node.js and gives the same class as `require()`
 - Types: `import pptxgen` with `moduleResolution: nodenext` ([PR 1539](https://github.com/gitbrent/PptxGenJS/pull/1539) by [vhinayindia](https://github.com/vhinayindia))
@@ -51,6 +52,8 @@ These cases used to give a damaged file, or an image that is an error page. They
 
 - `addChart()` with an unknown type, without data, or combining types that cannot be combined (3D bars, bubbles)
 - media that cannot be downloaded: address that does not answer, or HTTP error. An address that did not answer used to stop the whole Node.js process
+
+Options, rows and data are now copied when you call `addText()`, `addTable()`, `addChart()`, etc. Changing the same object after the call no longer changes the slide.
 
 ### Development
 

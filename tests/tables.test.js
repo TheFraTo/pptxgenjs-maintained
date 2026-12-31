@@ -88,3 +88,21 @@ test('rows are paged with the real width of the merged cells', async () => {
 	assert.equal(await slides([span('a', 2), span(text, 2)], [2, 2, 2, 2]), await slides(['a', text], [4, 4]))
 	assert.equal(await slides([span(text, 2), 'a', 'a'], [2, 2, 2, 2]), await slides([text, 'a', 'a'], [4, 2, 2]))
 })
+
+test('cell margins in inches can be one inch or more', async () => {
+	const deck = await makeSlide(slide => { slide.addTable([[{ text: 'a', options: { margin: [0.1, 1, 0.1, 1.5] } }]], pos) })
+	const { marL, marR, marT, marB } = find(deck.slide, 'a:tcPr').attrs
+	assert.deepEqual([marT, marR, marB, marL], ['91440', '914400', '91440', '1371600'])
+})
+
+test('auto-paging: a table that starts at the bottom of the slide goes to the next one', async () => {
+	const deck = await makeDeck(pptx => { pptx.addSlide().addTable([['a'], ['b']], { x: 0.5, y: 5.4, w: 9, autoPage: true }) })
+	assert.equal(findAll(deck.xml['ppt/slides/slide2.xml'], 'a:tr').length, 2)
+})
+
+test('auto-paging: margins in points of the table are measured in points', async () => {
+	const count = async options => Object.keys((await makeDeck(pptx => {
+		pptx.addSlide().addTable(Array.from({ length: 10 }, () => ['a']), { x: 1, y: 1, w: 4, autoPage: true, ...options })
+	})).parts).filter(name => /slides\/slide\d+\.xml$/.test(name)).length
+	assert.equal(await count({ margin: 5 }), await count({ margin: 5 / 72 }))
+})

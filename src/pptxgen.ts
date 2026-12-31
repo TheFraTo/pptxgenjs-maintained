@@ -98,7 +98,7 @@ import * as genMedia from './gen-media'
 import * as genTable from './gen-tables'
 import * as genXml from './gen-xml'
 
-const VERSION = '4.0.1'
+const VERSION = '4.1.0'
 /** Layouts are numbered after the slides: this number is part of the media file names, so it must be out of reach for a slide */
 const LAYOUT_NUM_BASE = 1000000
 

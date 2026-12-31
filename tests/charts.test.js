@@ -233,3 +233,17 @@ test('one series with many categories, stacked', async () => {
 	const labels = Array.from({ length: 60 }, (_item, idx) => String(201401 + idx))
 	checkReferences(await makeChart('bar', [{ name: 'S', labels, values: labels.map((_label, idx) => idx % 3 ? idx : undefined) }], { barGrouping: 'stacked', barDir: 'col' }))
 })
+
+test('data labels show what the options ask for, with their font', async () => {
+	for (const type of ['bar', 'line', 'pie', 'doughnut']) {
+		for (const option of ['showValue', 'showPercent', 'showLabel', 'showSerName'].filter(name => !['showPercent', 'showLabel'].includes(name) || ['pie', 'doughnut'].includes(type))) {
+			const options = { showValue: false, showPercent: false, showLabel: false, showSerName: false, [option]: true, dataLabelFontBold: true, dataLabelColor: 'FF0000', dataLabelFontSize: 20 }
+			const { chart } = await makeChart(type, SERIES, options)
+			const labels = find(chart, 'c:dLbls')
+			const name = { showValue: 'c:showVal', showPercent: 'c:showPercent', showLabel: 'c:showCatName', showSerName: 'c:showSerName' }[option]
+			assert.equal(find(labels, name).attrs.val, '1', `${type} ${option}`)
+			const font = find(labels, 'a:defRPr')
+			assert.deepEqual([font.attrs.b, font.attrs.sz, find(font, 'a:srgbClr').attrs.val], ['1', '2000', 'FF0000'], type)
+		}
+	}
+})

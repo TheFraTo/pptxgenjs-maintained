@@ -53,14 +53,14 @@ test('media that cannot be loaded make the export fail, with their address', asy
 	}
 })
 
-test('an SVG has a preview that is a PNG', async t => {
+// LibreOffice shows the preview: a "broken image" picture there would hide the SVG
+test('in Node, the preview of an SVG is the SVG itself', async t => {
 	const { url } = await serve(t)
 	const data = `image/svg+xml;base64,${Buffer.from(SVG).toString('base64')}`
 	for (const image of [{ path: `${url}/image.svg` }, { data }]) {
 		const files = media(await makeSlide(slide => { slide.addImage({ ...pos, ...image }) }))
 		assert.deepEqual(files.map(([name]) => path.extname(name)), ['.png', '.svg'])
-		assert.equal(files[0][1].toString('latin1', 1, 4), 'PNG')
-		assert.equal(files[1][1].toString(), SVG)
+		assert.deepEqual(files.map(([, content]) => content.toString()), [SVG, SVG])
 	}
 })
 
@@ -68,4 +68,22 @@ test('base64 data can have any of the usual prefixes', async () => {
 	const base64 = PNG.split(',')[1]
 	const deck = await makeSlide(slide => { for (const prefix of ['image/png;base64,', 'data:image/png;base64,']) slide.addImage({ ...pos, data: prefix + base64 }) })
 	assert.deepEqual(media(deck).map(([, data]) => data.toString('base64') === base64), [true, true])
+})
+
+test('a redirect to an invalid address makes the export fail, not the process', async t => {
+	const server = http.createServer((req, res) => { res.writeHead(302, { Location: 'http://[' }).end() })
+	await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
+	t.after(() => { server.closeAllConnections(); server.close() })
+	const image = `http://127.0.0.1:${server.address().port}/image.png`
+	await assert.rejects(makeSlide(slide => { slide.addImage({ ...pos, path: image }) }), err => err.message.includes(image))
+})
+
+test('audio and video types that start with x- keep their own content type', async () => {
+	const deck = await makeSlide(slide => {
+		slide.addMedia({ ...pos, type: 'audio', data: 'audio/x-wav;base64,AAAA' })
+		slide.addMedia({ ...pos, type: 'video', data: 'video/x-msvideo;base64,AAAA' })
+	})
+	const types = Object.fromEntries(findAll(deck.xml['[Content_Types].xml'], 'Default').map(({ attrs }) => [attrs.Extension, attrs.ContentType]))
+	assert.equal(types['x-wav'], 'audio/x-wav')
+	assert.equal(types['x-msvideo'], 'video/x-msvideo')
 })

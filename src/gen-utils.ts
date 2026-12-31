@@ -2,8 +2,8 @@
  * PptxGenJS: Utility Methods
  */
 
-import { EMU, REGEX_HEX_COLOR, DEF_FONT_COLOR, ONEPT, SchemeColor, SCHEME_COLORS } from './core-enums'
-import { PresLayout, TextGlowProps, PresSlide, ShapeFillProps, Color, ShapeLineProps, Coord, ShadowProps } from './core-interfaces'
+import { EMU, REGEX_HEX_COLOR, DEF_CELL_MARGIN_IN, DEF_FONT_COLOR, ONEPT, SchemeColor, SCHEME_COLORS } from './core-enums'
+import { PresLayout, TextGlowProps, PresSlide, ShapeFillProps, Color, ShapeLineProps, Coord, ShadowProps, TableCellProps } from './core-interfaces'
 
 /**
  * Translates any type of `x`/`y`/`w`/`h` prop to EMU
@@ -61,7 +61,7 @@ export function getUuid (uuidFormat: string): string {
  * @param {string} xml - XML string to encode
  * @returns {string} escaped XML
  */
-export function encodeXmlEntities (xml: string): string {
+export function encodeXmlEntities (xml: string | number): string {
 	// NOTE: Dont use short-circuit eval here as value c/b "0" (zero) etc.!
 	if (typeof xml === 'undefined' || xml == null) return ''
 	return xml.toString()
@@ -93,12 +93,12 @@ const IMAGE_EXTENSIONS = ['bmp', 'emf', 'gif', 'ico', 'jpeg', 'jpg', 'png', 'svg
 
 /**
  * Extension of a media file, without anything that is not allowed in a part name
- * @param {string} name - path, URL or extension (ex: `photo.JPG?width=540`, `mp4`)
+ * @param {string} name - path, URL or extension (ex: `photo.JPG?width=540`, `mp4`, `x-wav`)
  * @param {string} defaultExtn - used when there is no extension
  * @returns {string} extension (ex: `jpg`)
  */
 export function getMediaExtension (name: string, defaultExtn: string): string {
-	return /^[a-z0-9]+/i.exec(name.split(/[?#]/)[0].split(/[\\/]/).pop().split('.').pop())?.[0].toLowerCase() || defaultExtn
+	return /^(x-[a-z0-9-]+|[a-z0-9]+)/i.exec(name.split(/[?#]/)[0].split(/[\\/]/).pop().split('.').pop())?.[0].toLowerCase() || defaultExtn
 }
 
 /**
@@ -132,6 +132,24 @@ export function inch2Emu (inches: number | string): number {
 export function valToPts (pt: number | string): number {
 	const points = Number(pt) || 0
 	return isNaN(points) ? 0 : Math.round(points * ONEPT)
+}
+
+/**
+ * Cell margins in EMU (TRBL) from a number or an array. Anything else would end up as `NaN` in the file, so use the default margin instead
+ *
+ * DEPRECATED: margins were in points before v3.8.0, and are in inches since then. Both are accepted: numbers from 1 are points, unless another side
+ * is a fraction (ex: `[0.1, 1, 0.1, 1]` are inches)
+ * @param {TableCellProps['margin']} margin - margin option
+ * @return {number[]} four numbers
+ */
+export function getCellMarginEmu (margin: TableCellProps['margin']): number[] {
+	const sides = [0, 1, 2, 3].map(idx => {
+		const side = Array.isArray(margin) ? margin[idx] : typeof margin === 'number' ? margin : null
+		return side === null || side === undefined ? NaN : Number(side)
+	})
+	if (sides.every(side => isNaN(side))) return DEF_CELL_MARGIN_IN.map(side => inch2Emu(side))
+	const isPoints = sides.some(side => side >= 1) && !sides.some(side => side > 0 && side < 1)
+	return sides.map(side => (isPoints ? valToPts(side || 0) : inch2Emu(side || 0)))
 }
 
 /**

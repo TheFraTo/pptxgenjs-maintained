@@ -209,7 +209,8 @@ To contribute, see [CONTRIBUTING.md](CONTRIBUTING.md).
 ### Known limits
 
 - `margin` of a text box: an array is read as `[left, right, bottom, top]`, while the type definitions say `[top, right, bottom, left]`. It is the behavior of PptxGenJS 4.0.1, and presentations depend on it, so it has not been changed.
-- An SVG image needs a browser to have a preview image. In Node.js, recent versions of PowerPoint show the SVG, older ones show a placeholder.
+- In Node.js, SVG images have no PNG version for the applications that cannot read SVG, such as PowerPoint 2013. In a browser, they have one.
+- `path` of images and media is read as it is: a file of the server, or any address it can reach. Do not pass a `path` that comes from your users without checking it.
 
 ## 🙏 Contributors
 

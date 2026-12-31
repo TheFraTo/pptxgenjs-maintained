@@ -95,3 +95,23 @@ for (const type of ['bar', 'bar3d', 'line', 'area', 'pie', 'doughnut', 'radar', 
 		assert.equal(find(find(deck.xml[partName(deck, 'ppt/charts/')], 'c:title'), 'a:t').text, RAW)
 	})
 }
+
+test('options that expect a name or a number cannot add XML', async () => {
+	const bad = 'zz"><x/>'
+	await makeSlide((slide, pptx) => {
+		slide.slideNumber = { x: 1, y: 5, valign: bad }
+		slide.addText([{ text: 'a', options: { underline: { style: bad }, strike: bad, bullet: { type: 'number', style: bad, startAt: bad }, tabStops: [{ position: 1, alignment: bad }] } }], { ...pos, vert: bad })
+		slide.addText('a', { ...pos, underline: bad })
+		slide.addShape(bad, { ...pos, line: { color: 'FF0000', dashType: bad, beginArrowType: bad, endArrowType: bad } })
+		slide.addTable([[{ text: 'a', options: { valign: bad, textDirection: bad } }]], pos)
+		const axes = {}
+		for (const axis of ['cat', 'val', 'ser']) {
+			for (const name of ['Orientation', 'MinVal', 'MaxVal', 'MajorTickMark', 'MinorTickMark', 'LabelPos', 'LineStyle', 'CrossesAt', 'LabelFrequency', 'DisplayUnit', 'MajorUnit']) axes[`${axis}Axis${name}`] = bad
+		}
+		for (const type of ['bar', 'bar3d', 'line', 'scatter', 'radar']) {
+			slide.addChart(pptx.ChartType[type], [{ name: 'X', labels: ['a', 'b'], values: [1, 2] }, { name: 'Y', labels: ['a', 'b'], values: [1, 2] }], { ...pos, ...axes, lineDash: bad })
+		}
+	}).then(({ parts }) => {
+		for (const [name, data] of Object.entries(parts)) assert.ok(!/<x\/>/.test(data.toString()), name)
+	})
+})

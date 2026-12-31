@@ -87,3 +87,35 @@ test('rtlMode and tabStops of the text box apply to each paragraph', async () =>
 		assert.ok(find(paragraph, 'a:tab'))
 	}
 })
+
+test('runs of a bullet stay together in an aligned text that uses breakLine', async () => {
+	const deck = await makeSlide(slide => {
+		slide.addText([
+			{ text: 'Bold:', options: { bullet: true, bold: true } },
+			{ text: ' rest', options: { bullet: true, breakLine: true } },
+			{ text: 'next', options: { bullet: true } },
+		], { ...pos, align: 'left' })
+	})
+	assert.deepEqual(findAll(deck.slide, 'a:p').map(node => findAll(node, 'a:t').map(({ text }) => text).join('')), ['Bold: rest', 'next'])
+})
+
+for (const type of ['number', 'NUMBER']) {
+	test(`bullet type "${type}" makes a numbered list`, async () => {
+		const deck = await makeSlide(slide => { slide.addText('a', { ...pos, bullet: { type, style: 'romanLcPeriod', numberStartAt: 3 } }) })
+		assert.deepEqual(find(deck.slide, 'a:buAutoNum').attrs, { type: 'romanLcPeriod', startAt: '3' })
+	})
+}
+
+test('a link of the whole text box, with several runs', async () => {
+	const deck = await makeDeck(pptx => {
+		const options = { ...pos, hyperlink: { url: 'https://example.com' } }
+		pptx.defineSlideMaster({ title: 'M', objects: [{ text: { text: 'a', options } }] })
+		pptx.addSlide({ masterName: 'M' }).addText([{ text: 'a' }, { text: 'b', options: { bold: true } }], options)
+	})
+	for (const part of ['ppt/slides/slide1.xml', 'ppt/slideLayouts/slideLayout2.xml']) assert.ok(find(deck.xml[part], 'a:hlinkClick'), part)
+})
+
+test('`fit` wins over `autoFit`: there is one kind of fit', async () => {
+	const deck = await makeSlide(slide => { slide.addText('a', { ...pos, fit: 'shrink', autoFit: true }) })
+	assert.deepEqual(childNames(find(deck.slide, 'a:bodyPr')), ['a:normAutofit'])
+})

@@ -24,8 +24,12 @@ async function download(url: string, redirects = MAX_REDIRECTS): Promise<Buffer>
 			const { statusCode, headers } = res
 			if (statusCode >= 300 && statusCode < 400 && headers.location) {
 				res.resume() // (the content is not used)
-				if (redirects > 0) resolve(download(new URL(headers.location, url).href, redirects - 1))
-				else reject(new Error('too many redirects'))
+				try {
+					if (redirects < 1) throw new Error('too many redirects')
+					resolve(download(new URL(headers.location, url).href, redirects - 1))
+				} catch (ex) {
+					reject(ex) // NOTE: an exception that is not caught here (ex: invalid address) stops the whole process
+				}
 				return
 			}
 			if (statusCode < 200 || statusCode >= 300) {
@@ -118,11 +122,9 @@ export function encodeSlideMediaRels(layout: PresSlide | SlideLayout): Array<Pro
  * @return {Promise} promise
  */
 async function createSvgPngPreview(rel: ISlideRelMedia): Promise<string> {
-	if (isNode) {
-		// NOTE: Node cannot draw an SVG (https://github.com/gitbrent/PptxGenJS/issues/401): PowerPoint shows the SVG itself, older versions show this image
-		rel.data = IMG_BROKEN
-		return 'done'
-	}
+	// NOTE: Node cannot draw an SVG (https://github.com/gitbrent/PptxGenJS/issues/401), so the preview is the SVG itself:
+	// PowerPoint does not use it (it shows the SVG image), and LibreOffice, which does, recognizes its content
+	if (isNode) return 'done'
 	return await new Promise((resolve, reject) => {
 		// A: Create
 		const image = new Image()

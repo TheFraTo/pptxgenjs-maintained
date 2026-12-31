@@ -4,7 +4,7 @@
 
 import { DEF_FONT_SIZE, DEF_SLIDE_MARGIN_IN, EMU, LINEH_MODIFIER, ONEPT, SLIDE_OBJECT_TYPES } from './core-enums'
 import { PresLayout, SlideLayout, TableCell, TableToSlidesProps, TableRow, TableRowSlide, TableCellProps } from './core-interfaces'
-import { getSmartParseNumber, inch2Emu, rgbToHex, valToPts } from './gen-utils'
+import { getSmartParseNumber, inch2Emu, rgbToHex, getCellMarginEmu } from './gen-utils'
 import PptxGenJS from './pptxgen'
 
 /**
@@ -312,21 +312,9 @@ export function getSlidesForTableRows(tableRows: TableCell[][] = [], tableProps:
 				options: cell.options,
 			})
 
-			/** FUTURE: DEPRECATED:
-			 * - Backwards-Compat: Oops! Discovered we were still using points for cell margin before v3.8.0 (UGH!)
-			 * - We cant introduce a breaking change before v4.0, so...
-			 */
-			if (cell.options.margin && cell.options.margin[0] >= 1) {
-				if (cell.options?.margin && cell.options.margin[0] && valToPts(cell.options.margin[0]) > maxCellMarTopEmu) maxCellMarTopEmu = valToPts(cell.options.margin[0])
-				else if (tableProps?.margin && tableProps.margin[0] && valToPts(tableProps.margin[0]) > maxCellMarTopEmu) maxCellMarTopEmu = valToPts(tableProps.margin[0])
-				if (cell.options?.margin && cell.options.margin[2] && valToPts(cell.options.margin[2]) > maxCellMarBtmEmu) maxCellMarBtmEmu = valToPts(cell.options.margin[2])
-				else if (tableProps?.margin && tableProps.margin[2] && valToPts(tableProps.margin[2]) > maxCellMarBtmEmu) maxCellMarBtmEmu = valToPts(tableProps.margin[2])
-			} else {
-				if (cell.options?.margin && cell.options.margin[0] && inch2Emu(cell.options.margin[0]) > maxCellMarTopEmu) maxCellMarTopEmu = inch2Emu(cell.options.margin[0])
-				else if (tableProps?.margin && tableProps.margin[0] && inch2Emu(tableProps.margin[0]) > maxCellMarTopEmu) maxCellMarTopEmu = inch2Emu(tableProps.margin[0])
-				if (cell.options?.margin && cell.options.margin[2] && inch2Emu(cell.options.margin[2]) > maxCellMarBtmEmu) maxCellMarBtmEmu = inch2Emu(cell.options.margin[2])
-				else if (tableProps?.margin && tableProps.margin[2] && inch2Emu(tableProps.margin[2]) > maxCellMarBtmEmu) maxCellMarBtmEmu = inch2Emu(tableProps.margin[2])
-			}
+			const [marT, , marB] = getCellMarginEmu(cell.options.margin || cell.options.margin === 0 ? cell.options.margin : tableProps.margin)
+			maxCellMarTopEmu = Math.max(maxCellMarTopEmu, marT)
+			maxCellMarBtmEmu = Math.max(maxCellMarBtmEmu, marB)
 		})
 
 		// C: Calc usable vertical space/table height. Set default value first, adjust below when necessary.

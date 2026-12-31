@@ -11,6 +11,7 @@ permissions:
 
 jobs:
   test:
+    if: ${{ !github.event.repository.private }} # free for public repositories only
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -29,6 +30,7 @@ jobs:
       - run: npm audit --audit-level=high
 
   openxml:
+    if: ${{ !github.event.repository.private }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4

@@ -982,7 +982,8 @@ export function addTableDefinition(
 				createHyperlinkRels(newSlide, slide.rows)
 
 				// Add rows to new slide
-				newSlide.addTable(slide.rows, Object.assign({}, opt))
+				// NOTE: there are none on the first slide when the table starts too low
+				if (slide.rows.length > 0) newSlide.addTable(slide.rows, Object.assign({}, opt))
 
 				// Add reference to the new slide so it can be returned, but don't add the first one because the user already has a reference to that one.
 				if (idx > 0) newAutoPagedSlides.push(newSlide)
@@ -1109,7 +1110,8 @@ export function addTextDefinition(target: PresSlide, text: TextProps[], opts: Te
 	// STEP 2: Create/Clean text options
 	newObject.text.forEach(item => (item.options = cleanOpts(item.options || {})))
 
-	// STEP 3: Create hyperlinks
+	// STEP 3: Create hyperlinks (the one of the text box first: runs without a link inherit it)
+	if (newObject.options.hyperlink) createHyperlinkRels(target, [{ text: '', options: newObject.options }])
 	createHyperlinkRels(target, newObject.text || '')
 
 	// LAST: Add object to Slide

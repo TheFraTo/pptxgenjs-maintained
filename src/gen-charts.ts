@@ -576,7 +576,7 @@ function makeChartType (chartType: CHART_NAME, data: IOptsChartData[], opts: ICh
 						strXml += '<a:ln><a:noFill/></a:ln>'
 					} else {
 						strXml += `<a:ln w="${valToPts(opts.lineSize)}" cap="${createLineCap(opts.lineCap)}">${createSeriesFill(seriesColor)}`
-						strXml += '<a:prstDash val="' + (opts.lineDash || 'solid') + '"/><a:round/></a:ln>'
+						strXml += '<a:prstDash val="' + (encodeXmlEntities(opts.lineDash) || 'solid') + '"/><a:round/></a:ln>'
 					}
 				} else if (opts.dataBorder) {
 					strXml += `<a:ln w="${valToPts(opts.dataBorder.pt)}" cap="${createLineCap(opts.lineCap)}"><a:solidFill>${createColorElement(opts.dataBorder.color)}</a:solidFill><a:prstDash val="solid"/><a:round/></a:ln>`
@@ -739,7 +739,7 @@ function makeChartType (chartType: CHART_NAME, data: IOptsChartData[], opts: ICh
 						strXml += '<a:ln><a:noFill/></a:ln>'
 					} else {
 						strXml += `<a:ln w="${valToPts(opts.lineSize)}" cap="${createLineCap(opts.lineCap)}">${createSeriesFill(tmpSerColor)}`
-						strXml += `<a:prstDash val="${opts.lineDash || 'solid'}"/><a:round/></a:ln>`
+						strXml += `<a:prstDash val="${encodeXmlEntities(opts.lineDash) || 'solid'}"/><a:round/></a:ln>`
 					}
 
 					// Shadow
@@ -947,7 +947,7 @@ function makeChartType (chartType: CHART_NAME, data: IOptsChartData[], opts: ICh
 						strXml += `<a:ln w="${valToPts(opts.dataBorder.pt)}" cap="flat"><a:solidFill>${createColorElement(opts.dataBorder.color)}</a:solidFill><a:prstDash val="solid"/><a:round/></a:ln>`
 					} else {
 						strXml += `<a:ln w="${valToPts(opts.lineSize)}" cap="flat">${createSeriesFill(tmpSerColor)}`
-						strXml += `<a:prstDash val="${opts.lineDash || 'solid'}"/><a:round/></a:ln>`
+						strXml += `<a:prstDash val="${encodeXmlEntities(opts.lineDash) || 'solid'}"/><a:round/></a:ln>`
 					}
 
 					// Shadow
@@ -1105,9 +1105,9 @@ function makeCatAxis (opts: IChartOptsLib, axisId: string, valAxisId: string, is
 	}
 	strXml += '  <c:axId val="' + axisId + '"/>'
 	strXml += '  <c:scaling>'
-	strXml += '<c:orientation val="' + (opts.catAxisOrientation || (opts.barDir === 'col' ? 'minMax' : 'minMax')) + '"/>'
-	if (opts.catAxisMaxVal || opts.catAxisMaxVal === 0) strXml += `<c:max val="${opts.catAxisMaxVal}"/>`
-	if (opts.catAxisMinVal || opts.catAxisMinVal === 0) strXml += `<c:min val="${opts.catAxisMinVal}"/>`
+	strXml += '<c:orientation val="' + (encodeXmlEntities(opts.catAxisOrientation) || (opts.barDir === 'col' ? 'minMax' : 'minMax')) + '"/>'
+	if (opts.catAxisMaxVal || opts.catAxisMaxVal === 0) strXml += `<c:max val="${encodeXmlEntities(opts.catAxisMaxVal)}"/>`
+	if (opts.catAxisMinVal || opts.catAxisMinVal === 0) strXml += `<c:min val="${encodeXmlEntities(opts.catAxisMinVal)}"/>`
 	strXml += '</c:scaling>'
 	strXml += '  <c:delete val="' + (opts.catAxisHidden ? '1' : '0') + '"/>'
 	strXml += '  <c:axPos val="' + (opts.barDir === 'col' ? 'b' : 'l') + '"/>'
@@ -1133,14 +1133,14 @@ function makeCatAxis (opts: IChartOptsLib, axisId: string, valAxisId: string, is
 		strXml += '  <c:minorTickMark val="none"/>'
 		strXml += '  <c:tickLblPos val="nextTo"/>'
 	} else {
-		strXml += '  <c:majorTickMark val="' + (opts.catAxisMajorTickMark || 'out') + '"/>'
-		strXml += '  <c:minorTickMark val="' + (opts.catAxisMinorTickMark || 'none') + '"/>'
-		strXml += '  <c:tickLblPos val="' + (opts.catAxisLabelPos || (opts.barDir === 'col' ? 'low' : 'nextTo')) + '"/>'
+		strXml += '  <c:majorTickMark val="' + (encodeXmlEntities(opts.catAxisMajorTickMark) || 'out') + '"/>'
+		strXml += '  <c:minorTickMark val="' + (encodeXmlEntities(opts.catAxisMinorTickMark) || 'none') + '"/>'
+		strXml += '  <c:tickLblPos val="' + (encodeXmlEntities(opts.catAxisLabelPos) || (opts.barDir === 'col' ? 'low' : 'nextTo')) + '"/>'
 	}
 	strXml += '  <c:spPr>'
 	strXml += `    <a:ln w="${opts.catAxisLineSize ? valToPts(opts.catAxisLineSize) : ONEPT}" cap="flat">`
 	strXml += !opts.catAxisLineShow ? '<a:noFill/>' : '<a:solidFill>' + createColorElement(opts.catAxisLineColor || DEF_CHART_GRIDLINE.color) + '</a:solidFill>'
-	strXml += '      <a:prstDash val="' + (opts.catAxisLineStyle || 'solid') + '"/>'
+	strXml += '      <a:prstDash val="' + (encodeXmlEntities(opts.catAxisLineStyle) || 'solid') + '"/>'
 	strXml += '      <a:round/>'
 	strXml += '    </a:ln>'
 	strXml += '  </c:spPr>'
@@ -1163,13 +1163,13 @@ function makeCatAxis (opts: IChartOptsLib, axisId: string, valAxisId: string, is
 	strXml += '  </a:p>'
 	strXml += ' </c:txPr>'
 	strXml += ' <c:crossAx val="' + valAxisId + '"/>'
-	strXml += ` <c:${typeof opts.valAxisCrossesAt === 'number' ? 'crossesAt' : 'crosses'} val="${opts.valAxisCrossesAt ?? 'autoZero'}"/>`
+	strXml += ` <c:${typeof opts.valAxisCrossesAt === 'number' ? 'crossesAt' : 'crosses'} val="${encodeXmlEntities(opts.valAxisCrossesAt ?? 'autoZero')}"/>`
 	// NOTE: each kind of axis has its own properties, in this order
 	if (isXY) {
 		strXml += ' <c:crossBetween val="midCat"/>'
 		// Allow major and minor units to be set for double value axis charts
-		if (opts.catAxisMajorUnit) strXml += `<c:majorUnit val="${opts.catAxisMajorUnit}"/>`
-		if (opts.catAxisMinorUnit) strXml += `<c:minorUnit val="${opts.catAxisMinorUnit}"/>`
+		if (opts.catAxisMajorUnit) strXml += `<c:majorUnit val="${encodeXmlEntities(opts.catAxisMajorUnit)}"/>`
+		if (opts.catAxisMinorUnit) strXml += `<c:minorUnit val="${encodeXmlEntities(opts.catAxisMinorUnit)}"/>`
 	} else if (isDateAxis) {
 		// Validate input as poorly chosen/garbage options will cause chart corruption and it wont render at all!
 		const getTimeUnit = (name: 'catAxisBaseTimeUnit' | 'catAxisMajorTimeUnit' | 'catAxisMinorTimeUnit'): string => {
@@ -1184,14 +1184,14 @@ function makeCatAxis (opts: IChartOptsLib, axisId: string, valAxisId: string, is
 		// Issue#149: PPT will auto-adjust these as needed after calcing the date bounds, so we only include them when specified by user
 		strXml += ' <c:auto val="1"/>'
 		if (baseUnit) strXml += `<c:baseTimeUnit val="${baseUnit}"/>`
-		if (opts.catAxisMajorUnit) strXml += `<c:majorUnit val="${opts.catAxisMajorUnit}"/>`
+		if (opts.catAxisMajorUnit) strXml += `<c:majorUnit val="${encodeXmlEntities(opts.catAxisMajorUnit)}"/>`
 		if (majorUnit) strXml += `<c:majorTimeUnit val="${majorUnit}"/>`
-		if (opts.catAxisMinorUnit) strXml += `<c:minorUnit val="${opts.catAxisMinorUnit}"/>`
+		if (opts.catAxisMinorUnit) strXml += `<c:minorUnit val="${encodeXmlEntities(opts.catAxisMinorUnit)}"/>`
 		if (minorUnit) strXml += `<c:minorTimeUnit val="${minorUnit}"/>`
 	} else {
 		strXml += ' <c:auto val="1"/>'
 		strXml += ' <c:lblAlgn val="ctr"/>'
-		if (opts.catAxisLabelFrequency) strXml += ' <c:tickLblSkip val="' + opts.catAxisLabelFrequency + '"/>'
+		if (opts.catAxisLabelFrequency) strXml += ' <c:tickLblSkip val="' + encodeXmlEntities(opts.catAxisLabelFrequency) + '"/>'
 		strXml += ` <c:noMultiLvlLbl val="${opts.catAxisMultiLevelLabels ? 0 : 1}"/>`
 	}
 
@@ -1222,9 +1222,9 @@ function makeValAxis (opts: IChartOptsLib, valAxisId: string): string {
 	strXml += '  <c:axId val="' + valAxisId + '"/>'
 	strXml += '  <c:scaling>'
 	if (opts.valAxisLogScaleBase) strXml += `<c:logBase val="${Math.min(Math.max(Number(opts.valAxisLogScaleBase) || 10, 2), 1000)}"/>`
-	strXml += '<c:orientation val="' + (opts.valAxisOrientation || (opts.barDir === 'col' ? 'minMax' : 'minMax')) + '"/>'
-	if (opts.valAxisMaxVal || opts.valAxisMaxVal === 0) strXml += `<c:max val="${opts.valAxisMaxVal}"/>`
-	if (opts.valAxisMinVal || opts.valAxisMinVal === 0) strXml += `<c:min val="${opts.valAxisMinVal}"/>`
+	strXml += '<c:orientation val="' + (encodeXmlEntities(opts.valAxisOrientation) || (opts.barDir === 'col' ? 'minMax' : 'minMax')) + '"/>'
+	if (opts.valAxisMaxVal || opts.valAxisMaxVal === 0) strXml += `<c:max val="${encodeXmlEntities(opts.valAxisMaxVal)}"/>`
+	if (opts.valAxisMinVal || opts.valAxisMinVal === 0) strXml += `<c:min val="${encodeXmlEntities(opts.valAxisMinVal)}"/>`
 	strXml += '  </c:scaling>'
 	strXml += `  <c:delete val="${opts.valAxisHidden ? 1 : 0}"/>`
 	strXml += '  <c:axPos val="' + axisPos + '"/>'
@@ -1245,14 +1245,14 @@ function makeValAxis (opts: IChartOptsLib, valAxisId: string): string {
 		strXml += '  <c:minorTickMark val="none"/>'
 		strXml += '  <c:tickLblPos val="nextTo"/>'
 	} else {
-		strXml += ' <c:majorTickMark val="' + (opts.valAxisMajorTickMark || 'out') + '"/>'
-		strXml += ' <c:minorTickMark val="' + (opts.valAxisMinorTickMark || 'none') + '"/>'
-		strXml += ' <c:tickLblPos val="' + (opts.valAxisLabelPos || (opts.barDir === 'col' ? 'nextTo' : 'low')) + '"/>'
+		strXml += ' <c:majorTickMark val="' + (encodeXmlEntities(opts.valAxisMajorTickMark) || 'out') + '"/>'
+		strXml += ' <c:minorTickMark val="' + (encodeXmlEntities(opts.valAxisMinorTickMark) || 'none') + '"/>'
+		strXml += ' <c:tickLblPos val="' + (encodeXmlEntities(opts.valAxisLabelPos) || (opts.barDir === 'col' ? 'nextTo' : 'low')) + '"/>'
 	}
 	strXml += ' <c:spPr>'
 	strXml += `   <a:ln w="${opts.valAxisLineSize ? valToPts(opts.valAxisLineSize) : ONEPT}" cap="flat">`
 	strXml += !opts.valAxisLineShow ? '<a:noFill/>' : '<a:solidFill>' + createColorElement(opts.valAxisLineColor || DEF_CHART_GRIDLINE.color) + '</a:solidFill>'
-	strXml += '     <a:prstDash val="' + (opts.valAxisLineStyle || 'solid') + '"/>'
+	strXml += '     <a:prstDash val="' + (encodeXmlEntities(opts.valAxisLineStyle) || 'solid') + '"/>'
 	strXml += '     <a:round/>'
 	strXml += '   </a:ln>'
 	strXml += ' </c:spPr>'
@@ -1271,9 +1271,9 @@ function makeValAxis (opts: IChartOptsLib, valAxisId: string): string {
 	strXml += ' </c:txPr>'
 	strXml += ' <c:crossAx val="' + crossAxId + '"/>'
 	if (typeof opts.catAxisCrossesAt === 'number') {
-		strXml += ` <c:crossesAt val="${opts.catAxisCrossesAt}"/>`
+		strXml += ` <c:crossesAt val="${encodeXmlEntities(opts.catAxisCrossesAt)}"/>`
 	} else if (typeof opts.catAxisCrossesAt === 'string') {
-		strXml += ' <c:crosses val="' + opts.catAxisCrossesAt + '"/>'
+		strXml += ' <c:crosses val="' + encodeXmlEntities(opts.catAxisCrossesAt) + '"/>'
 	} else {
 		const isRight = axisPos === 'r' || axisPos === 't'
 		const crosses = isRight ? 'max' : 'autoZero'
@@ -1283,8 +1283,8 @@ function makeValAxis (opts: IChartOptsLib, valAxisId: string): string {
         ' <c:crossBetween val="' +
         (opts._type === CHART_TYPE.SCATTER || (!!(Array.isArray(opts._type) && opts._type.filter(type => type.type === CHART_TYPE.AREA).length > 0)) ? 'midCat' : 'between') +
         '"/>'
-	if (opts.valAxisMajorUnit) strXml += ` <c:majorUnit val="${opts.valAxisMajorUnit}"/>`
-	if (opts.valAxisDisplayUnit) { strXml += `<c:dispUnits><c:builtInUnit val="${opts.valAxisDisplayUnit}"/>${opts.valAxisDisplayUnitLabel ? '<c:dispUnitsLbl/>' : ''}</c:dispUnits>` }
+	if (opts.valAxisMajorUnit) strXml += ` <c:majorUnit val="${encodeXmlEntities(opts.valAxisMajorUnit)}"/>`
+	if (opts.valAxisDisplayUnit) { strXml += `<c:dispUnits><c:builtInUnit val="${encodeXmlEntities(opts.valAxisDisplayUnit)}"/>${opts.valAxisDisplayUnitLabel ? '<c:dispUnitsLbl/>' : ''}</c:dispUnits>` }
 
 	strXml += '</c:valAx>'
 
@@ -1304,7 +1304,7 @@ function makeSerAxis (opts: IChartOptsLib, axisId: string, valAxisId: string): s
 	// Build ser axis tag
 	strXml += '<c:serAx>'
 	strXml += '  <c:axId val="' + axisId + '"/>'
-	strXml += '  <c:scaling><c:orientation val="' + (opts.serAxisOrientation || (opts.barDir === 'col' ? 'minMax' : 'minMax')) + '"/></c:scaling>'
+	strXml += '  <c:scaling><c:orientation val="' + (encodeXmlEntities(opts.serAxisOrientation) || (opts.barDir === 'col' ? 'minMax' : 'minMax')) + '"/></c:scaling>'
 	strXml += '  <c:delete val="' + (opts.serAxisHidden ? '1' : '0') + '"/>'
 	strXml += '  <c:axPos val="' + (opts.barDir === 'col' ? 'b' : 'l') + '"/>'
 	strXml += opts.serGridLine.style !== 'none' ? createGridLineElement(opts.serGridLine) : ''
@@ -1321,7 +1321,7 @@ function makeSerAxis (opts: IChartOptsLib, axisId: string, valAxisId: string): s
 	strXml += `  <c:numFmt formatCode="${encodeXmlEntities(opts.serLabelFormatCode) || 'General'}" sourceLinked="0"/>`
 	strXml += '  <c:majorTickMark val="out"/>'
 	strXml += '  <c:minorTickMark val="none"/>'
-	strXml += `  <c:tickLblPos val="${opts.serAxisLabelPos || (opts.barDir === 'col' ? 'low' : 'nextTo')}"/>`
+	strXml += `  <c:tickLblPos val="${encodeXmlEntities(opts.serAxisLabelPos) || (opts.barDir === 'col' ? 'low' : 'nextTo')}"/>`
 	strXml += '  <c:spPr>'
 	strXml += '    <a:ln w="12700" cap="flat">'
 	strXml += !opts.serAxisLineShow ? '<a:noFill/>' : `<a:solidFill>${createColorElement(opts.serAxisLineColor || DEF_CHART_GRIDLINE.color)}</a:solidFill>`
@@ -1344,7 +1344,7 @@ function makeSerAxis (opts: IChartOptsLib, axisId: string, valAxisId: string): s
 	strXml += ' </c:txPr>'
 	strXml += ' <c:crossAx val="' + valAxisId + '"/>'
 	strXml += ' <c:crosses val="autoZero"/>'
-	if (opts.serAxisLabelFrequency) strXml += ' <c:tickLblSkip val="' + opts.serAxisLabelFrequency + '"/>'
+	if (opts.serAxisLabelFrequency) strXml += ' <c:tickLblSkip val="' + encodeXmlEntities(opts.serAxisLabelFrequency) + '"/>'
 	// NOTE: units (`serAxisMajorUnit`, `serAxisBaseTimeUnit`, etc.) do not exist for this axis: PowerPoint does not open the file when it has them
 
 	// Close ser axis tag

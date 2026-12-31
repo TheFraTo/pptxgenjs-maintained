@@ -1,4 +1,4 @@
-/* PptxGenJS 4.0.1 */
+/* PptxGenJS 4.1.0 */
 import JSZip from 'jszip';
 
 /******************************************************************************
@@ -702,13 +702,13 @@ function cloneInput(value) {
 const IMAGE_EXTENSIONS = ['bmp', 'emf', 'gif', 'ico', 'jpeg', 'jpg', 'png', 'svg', 'tif', 'tiff', 'webp', 'wmf'];
 /**
  * Extension of a media file, without anything that is not allowed in a part name
- * @param {string} name - path, URL or extension (ex: `photo.JPG?width=540`, `mp4`)
+ * @param {string} name - path, URL or extension (ex: `photo.JPG?width=540`, `mp4`, `x-wav`)
  * @param {string} defaultExtn - used when there is no extension
  * @returns {string} extension (ex: `jpg`)
  */
 function getMediaExtension(name, defaultExtn) {
     var _a;
-    return ((_a = /^[a-z0-9]+/i.exec(name.split(/[?#]/)[0].split(/[\\/]/).pop().split('.').pop())) === null || _a === void 0 ? void 0 : _a[0].toLowerCase()) || defaultExtn;
+    return ((_a = /^(x-[a-z0-9-]+|[a-z0-9]+)/i.exec(name.split(/[?#]/)[0].split(/[\\/]/).pop().split('.').pop())) === null || _a === void 0 ? void 0 : _a[0].toLowerCase()) || defaultExtn;
 }
 /**
  * Same as `getMediaExtension()` for images: `png` is used when the name does not end with a known extension (ex: `https://site.com/photo/300`)
@@ -741,6 +741,24 @@ function inch2Emu(inches) {
 function valToPts(pt) {
     const points = Number(pt) || 0;
     return isNaN(points) ? 0 : Math.round(points * ONEPT);
+}
+/**
+ * Cell margins in EMU (TRBL) from a number or an array. Anything else would end up as `NaN` in the file, so use the default margin instead
+ *
+ * DEPRECATED: margins were in points before v3.8.0, and are in inches since then. Both are accepted: numbers from 1 are points, unless another side
+ * is a fraction (ex: `[0.1, 1, 0.1, 1]` are inches)
+ * @param {TableCellProps['margin']} margin - margin option
+ * @return {number[]} four numbers
+ */
+function getCellMarginEmu(margin) {
+    const sides = [0, 1, 2, 3].map(idx => {
+        const side = Array.isArray(margin) ? margin[idx] : typeof margin === 'number' ? margin : null;
+        return side === null || side === undefined ? NaN : Number(side);
+    });
+    if (sides.every(side => isNaN(side)))
+        return DEF_CELL_MARGIN_IN.map(side => inch2Emu(side));
+    const isPoints = sides.some(side => side >= 1) && !sides.some(side => side > 0 && side < 1);
+    return sides.map(side => (isPoints ? valToPts(side || 0) : inch2Emu(side || 0)));
 }
 /**
  * Convert degrees (0..360) to PowerPoint `rot` value
@@ -1209,36 +1227,14 @@ function getSlidesForTableRows(tableRows = [], tableProps = {}, presLayout, mast
         // B: Create new row in data model, calc `maxCellMar*`
         let currTableRow = [];
         row.forEach(cell => {
-            var _a, _b, _c, _d;
             currTableRow.push({
                 _type: SLIDE_OBJECT_TYPES.tablecell,
                 text: [],
                 options: cell.options,
             });
-            /** FUTURE: DEPRECATED:
-             * - Backwards-Compat: Oops! Discovered we were still using points for cell margin before v3.8.0 (UGH!)
-             * - We cant introduce a breaking change before v4.0, so...
-             */
-            if (cell.options.margin && cell.options.margin[0] >= 1) {
-                if (((_a = cell.options) === null || _a === void 0 ? void 0 : _a.margin) && cell.options.margin[0] && valToPts(cell.options.margin[0]) > maxCellMarTopEmu)
-                    maxCellMarTopEmu = valToPts(cell.options.margin[0]);
-                else if ((tableProps === null || tableProps === void 0 ? void 0 : tableProps.margin) && tableProps.margin[0] && valToPts(tableProps.margin[0]) > maxCellMarTopEmu)
-                    maxCellMarTopEmu = valToPts(tableProps.margin[0]);
-                if (((_b = cell.options) === null || _b === void 0 ? void 0 : _b.margin) && cell.options.margin[2] && valToPts(cell.options.margin[2]) > maxCellMarBtmEmu)
-                    maxCellMarBtmEmu = valToPts(cell.options.margin[2]);
-                else if ((tableProps === null || tableProps === void 0 ? void 0 : tableProps.margin) && tableProps.margin[2] && valToPts(tableProps.margin[2]) > maxCellMarBtmEmu)
-                    maxCellMarBtmEmu = valToPts(tableProps.margin[2]);
-            }
-            else {
-                if (((_c = cell.options) === null || _c === void 0 ? void 0 : _c.margin) && cell.options.margin[0] && inch2Emu(cell.options.margin[0]) > maxCellMarTopEmu)
-                    maxCellMarTopEmu = inch2Emu(cell.options.margin[0]);
-                else if ((tableProps === null || tableProps === void 0 ? void 0 : tableProps.margin) && tableProps.margin[0] && inch2Emu(tableProps.margin[0]) > maxCellMarTopEmu)
-                    maxCellMarTopEmu = inch2Emu(tableProps.margin[0]);
-                if (((_d = cell.options) === null || _d === void 0 ? void 0 : _d.margin) && cell.options.margin[2] && inch2Emu(cell.options.margin[2]) > maxCellMarBtmEmu)
-                    maxCellMarBtmEmu = inch2Emu(cell.options.margin[2]);
-                else if ((tableProps === null || tableProps === void 0 ? void 0 : tableProps.margin) && tableProps.margin[2] && inch2Emu(tableProps.margin[2]) > maxCellMarBtmEmu)
-                    maxCellMarBtmEmu = inch2Emu(tableProps.margin[2]);
-            }
+            const [marT, , marB] = getCellMarginEmu(cell.options.margin || cell.options.margin === 0 ? cell.options.margin : tableProps.margin);
+            maxCellMarTopEmu = Math.max(maxCellMarTopEmu, marT);
+            maxCellMarBtmEmu = Math.max(maxCellMarBtmEmu, marB);
         });
         // C: Calc usable vertical space/table height. Set default value first, adjust below when necessary.
         calcSlideTabH();
@@ -2549,7 +2545,9 @@ function addTableDefinition(target, tableRows, options, slideLayout, presLayout,
                 // Create hyperlink rels (IMPORTANT: Wait until table has been shredded across Slides or all rels will end-up on Slide 1!)
                 createHyperlinkRels(newSlide, slide.rows);
                 // Add rows to new slide
-                newSlide.addTable(slide.rows, Object.assign({}, opt));
+                // NOTE: there are none on the first slide when the table starts too low
+                if (slide.rows.length > 0)
+                    newSlide.addTable(slide.rows, Object.assign({}, opt));
                 // Add reference to the new slide so it can be returned, but don't add the first one because the user already has a reference to that one.
                 if (idx > 0)
                     newAutoPagedSlides.push(newSlide);
@@ -2671,7 +2669,9 @@ function addTextDefinition(target, text, opts, isPlaceholder) {
     newObject.options = cleanOpts(newObject.options);
     // STEP 2: Create/Clean text options
     newObject.text.forEach(item => (item.options = cleanOpts(item.options || {})));
-    // STEP 3: Create hyperlinks
+    // STEP 3: Create hyperlinks (the one of the text box first: runs without a link inherit it)
+    if (newObject.options.hyperlink)
+        createHyperlinkRels(target, [{ text: '', options: newObject.options }]);
     createHyperlinkRels(target, newObject.text || '');
     // LAST: Add object to Slide
     target._slideObjects.push(newObject);
@@ -3442,7 +3442,7 @@ function makeChartType(chartType, data, opts, valAxisId, catAxisId, labelCols) {
                     }
                     else {
                         strXml += `<a:ln w="${valToPts(opts.lineSize)}" cap="${createLineCap(opts.lineCap)}">${createSeriesFill(seriesColor)}`;
-                        strXml += '<a:prstDash val="' + (opts.lineDash || 'solid') + '"/><a:round/></a:ln>';
+                        strXml += '<a:prstDash val="' + (encodeXmlEntities(opts.lineDash) || 'solid') + '"/><a:round/></a:ln>';
                     }
                 }
                 else if (opts.dataBorder) {
@@ -3594,7 +3594,7 @@ function makeChartType(chartType, data, opts, valAxisId, catAxisId, labelCols) {
                     }
                     else {
                         strXml += `<a:ln w="${valToPts(opts.lineSize)}" cap="${createLineCap(opts.lineCap)}">${createSeriesFill(tmpSerColor)}`;
-                        strXml += `<a:prstDash val="${opts.lineDash || 'solid'}"/><a:round/></a:ln>`;
+                        strXml += `<a:prstDash val="${encodeXmlEntities(opts.lineDash) || 'solid'}"/><a:round/></a:ln>`;
                     }
                     // Shadow
                     strXml += createChartShadow(opts.shadow);
@@ -3786,7 +3786,7 @@ function makeChartType(chartType, data, opts, valAxisId, catAxisId, labelCols) {
                     }
                     else {
                         strXml += `<a:ln w="${valToPts(opts.lineSize)}" cap="flat">${createSeriesFill(tmpSerColor)}`;
-                        strXml += `<a:prstDash val="${opts.lineDash || 'solid'}"/><a:round/></a:ln>`;
+                        strXml += `<a:prstDash val="${encodeXmlEntities(opts.lineDash) || 'solid'}"/><a:round/></a:ln>`;
                     }
                     // Shadow
                     strXml += createChartShadow(opts.shadow);
@@ -3922,11 +3922,11 @@ function makeCatAxis(opts, axisId, valAxisId, isDateAxis) {
     }
     strXml += '  <c:axId val="' + axisId + '"/>';
     strXml += '  <c:scaling>';
-    strXml += '<c:orientation val="' + (opts.catAxisOrientation || (opts.barDir === 'col' ? 'minMax' : 'minMax')) + '"/>';
+    strXml += '<c:orientation val="' + (encodeXmlEntities(opts.catAxisOrientation) || (opts.barDir === 'col' ? 'minMax' : 'minMax')) + '"/>';
     if (opts.catAxisMaxVal || opts.catAxisMaxVal === 0)
-        strXml += `<c:max val="${opts.catAxisMaxVal}"/>`;
+        strXml += `<c:max val="${encodeXmlEntities(opts.catAxisMaxVal)}"/>`;
     if (opts.catAxisMinVal || opts.catAxisMinVal === 0)
-        strXml += `<c:min val="${opts.catAxisMinVal}"/>`;
+        strXml += `<c:min val="${encodeXmlEntities(opts.catAxisMinVal)}"/>`;
     strXml += '</c:scaling>';
     strXml += '  <c:delete val="' + (opts.catAxisHidden ? '1' : '0') + '"/>';
     strXml += '  <c:axPos val="' + (opts.barDir === 'col' ? 'b' : 'l') + '"/>';
@@ -3954,14 +3954,14 @@ function makeCatAxis(opts, axisId, valAxisId, isDateAxis) {
         strXml += '  <c:tickLblPos val="nextTo"/>';
     }
     else {
-        strXml += '  <c:majorTickMark val="' + (opts.catAxisMajorTickMark || 'out') + '"/>';
-        strXml += '  <c:minorTickMark val="' + (opts.catAxisMinorTickMark || 'none') + '"/>';
-        strXml += '  <c:tickLblPos val="' + (opts.catAxisLabelPos || (opts.barDir === 'col' ? 'low' : 'nextTo')) + '"/>';
+        strXml += '  <c:majorTickMark val="' + (encodeXmlEntities(opts.catAxisMajorTickMark) || 'out') + '"/>';
+        strXml += '  <c:minorTickMark val="' + (encodeXmlEntities(opts.catAxisMinorTickMark) || 'none') + '"/>';
+        strXml += '  <c:tickLblPos val="' + (encodeXmlEntities(opts.catAxisLabelPos) || (opts.barDir === 'col' ? 'low' : 'nextTo')) + '"/>';
     }
     strXml += '  <c:spPr>';
     strXml += `    <a:ln w="${opts.catAxisLineSize ? valToPts(opts.catAxisLineSize) : ONEPT}" cap="flat">`;
     strXml += !opts.catAxisLineShow ? '<a:noFill/>' : '<a:solidFill>' + createColorElement(opts.catAxisLineColor || DEF_CHART_GRIDLINE.color) + '</a:solidFill>';
-    strXml += '      <a:prstDash val="' + (opts.catAxisLineStyle || 'solid') + '"/>';
+    strXml += '      <a:prstDash val="' + (encodeXmlEntities(opts.catAxisLineStyle) || 'solid') + '"/>';
     strXml += '      <a:round/>';
     strXml += '    </a:ln>';
     strXml += '  </c:spPr>';
@@ -3985,15 +3985,15 @@ function makeCatAxis(opts, axisId, valAxisId, isDateAxis) {
     strXml += '  </a:p>';
     strXml += ' </c:txPr>';
     strXml += ' <c:crossAx val="' + valAxisId + '"/>';
-    strXml += ` <c:${typeof opts.valAxisCrossesAt === 'number' ? 'crossesAt' : 'crosses'} val="${(_a = opts.valAxisCrossesAt) !== null && _a !== void 0 ? _a : 'autoZero'}"/>`;
+    strXml += ` <c:${typeof opts.valAxisCrossesAt === 'number' ? 'crossesAt' : 'crosses'} val="${encodeXmlEntities((_a = opts.valAxisCrossesAt) !== null && _a !== void 0 ? _a : 'autoZero')}"/>`;
     // NOTE: each kind of axis has its own properties, in this order
     if (isXY) {
         strXml += ' <c:crossBetween val="midCat"/>';
         // Allow major and minor units to be set for double value axis charts
         if (opts.catAxisMajorUnit)
-            strXml += `<c:majorUnit val="${opts.catAxisMajorUnit}"/>`;
+            strXml += `<c:majorUnit val="${encodeXmlEntities(opts.catAxisMajorUnit)}"/>`;
         if (opts.catAxisMinorUnit)
-            strXml += `<c:minorUnit val="${opts.catAxisMinorUnit}"/>`;
+            strXml += `<c:minorUnit val="${encodeXmlEntities(opts.catAxisMinorUnit)}"/>`;
     }
     else if (isDateAxis) {
         // Validate input as poorly chosen/garbage options will cause chart corruption and it wont render at all!
@@ -4012,11 +4012,11 @@ function makeCatAxis(opts, axisId, valAxisId, isDateAxis) {
         if (baseUnit)
             strXml += `<c:baseTimeUnit val="${baseUnit}"/>`;
         if (opts.catAxisMajorUnit)
-            strXml += `<c:majorUnit val="${opts.catAxisMajorUnit}"/>`;
+            strXml += `<c:majorUnit val="${encodeXmlEntities(opts.catAxisMajorUnit)}"/>`;
         if (majorUnit)
             strXml += `<c:majorTimeUnit val="${majorUnit}"/>`;
         if (opts.catAxisMinorUnit)
-            strXml += `<c:minorUnit val="${opts.catAxisMinorUnit}"/>`;
+            strXml += `<c:minorUnit val="${encodeXmlEntities(opts.catAxisMinorUnit)}"/>`;
         if (minorUnit)
             strXml += `<c:minorTimeUnit val="${minorUnit}"/>`;
     }
@@ -4024,7 +4024,7 @@ function makeCatAxis(opts, axisId, valAxisId, isDateAxis) {
         strXml += ' <c:auto val="1"/>';
         strXml += ' <c:lblAlgn val="ctr"/>';
         if (opts.catAxisLabelFrequency)
-            strXml += ' <c:tickLblSkip val="' + opts.catAxisLabelFrequency + '"/>';
+            strXml += ' <c:tickLblSkip val="' + encodeXmlEntities(opts.catAxisLabelFrequency) + '"/>';
         strXml += ` <c:noMultiLvlLbl val="${opts.catAxisMultiLevelLabels ? 0 : 1}"/>`;
     }
     // Close cat axis tag
@@ -4054,11 +4054,11 @@ function makeValAxis(opts, valAxisId) {
     strXml += '  <c:scaling>';
     if (opts.valAxisLogScaleBase)
         strXml += `<c:logBase val="${Math.min(Math.max(Number(opts.valAxisLogScaleBase) || 10, 2), 1000)}"/>`;
-    strXml += '<c:orientation val="' + (opts.valAxisOrientation || (opts.barDir === 'col' ? 'minMax' : 'minMax')) + '"/>';
+    strXml += '<c:orientation val="' + (encodeXmlEntities(opts.valAxisOrientation) || (opts.barDir === 'col' ? 'minMax' : 'minMax')) + '"/>';
     if (opts.valAxisMaxVal || opts.valAxisMaxVal === 0)
-        strXml += `<c:max val="${opts.valAxisMaxVal}"/>`;
+        strXml += `<c:max val="${encodeXmlEntities(opts.valAxisMaxVal)}"/>`;
     if (opts.valAxisMinVal || opts.valAxisMinVal === 0)
-        strXml += `<c:min val="${opts.valAxisMinVal}"/>`;
+        strXml += `<c:min val="${encodeXmlEntities(opts.valAxisMinVal)}"/>`;
     strXml += '  </c:scaling>';
     strXml += `  <c:delete val="${opts.valAxisHidden ? 1 : 0}"/>`;
     strXml += '  <c:axPos val="' + axisPos + '"/>';
@@ -4081,14 +4081,14 @@ function makeValAxis(opts, valAxisId) {
         strXml += '  <c:tickLblPos val="nextTo"/>';
     }
     else {
-        strXml += ' <c:majorTickMark val="' + (opts.valAxisMajorTickMark || 'out') + '"/>';
-        strXml += ' <c:minorTickMark val="' + (opts.valAxisMinorTickMark || 'none') + '"/>';
-        strXml += ' <c:tickLblPos val="' + (opts.valAxisLabelPos || (opts.barDir === 'col' ? 'nextTo' : 'low')) + '"/>';
+        strXml += ' <c:majorTickMark val="' + (encodeXmlEntities(opts.valAxisMajorTickMark) || 'out') + '"/>';
+        strXml += ' <c:minorTickMark val="' + (encodeXmlEntities(opts.valAxisMinorTickMark) || 'none') + '"/>';
+        strXml += ' <c:tickLblPos val="' + (encodeXmlEntities(opts.valAxisLabelPos) || (opts.barDir === 'col' ? 'nextTo' : 'low')) + '"/>';
     }
     strXml += ' <c:spPr>';
     strXml += `   <a:ln w="${opts.valAxisLineSize ? valToPts(opts.valAxisLineSize) : ONEPT}" cap="flat">`;
     strXml += !opts.valAxisLineShow ? '<a:noFill/>' : '<a:solidFill>' + createColorElement(opts.valAxisLineColor || DEF_CHART_GRIDLINE.color) + '</a:solidFill>';
-    strXml += '     <a:prstDash val="' + (opts.valAxisLineStyle || 'solid') + '"/>';
+    strXml += '     <a:prstDash val="' + (encodeXmlEntities(opts.valAxisLineStyle) || 'solid') + '"/>';
     strXml += '     <a:round/>';
     strXml += '   </a:ln>';
     strXml += ' </c:spPr>';
@@ -4107,10 +4107,10 @@ function makeValAxis(opts, valAxisId) {
     strXml += ' </c:txPr>';
     strXml += ' <c:crossAx val="' + crossAxId + '"/>';
     if (typeof opts.catAxisCrossesAt === 'number') {
-        strXml += ` <c:crossesAt val="${opts.catAxisCrossesAt}"/>`;
+        strXml += ` <c:crossesAt val="${encodeXmlEntities(opts.catAxisCrossesAt)}"/>`;
     }
     else if (typeof opts.catAxisCrossesAt === 'string') {
-        strXml += ' <c:crosses val="' + opts.catAxisCrossesAt + '"/>';
+        strXml += ' <c:crosses val="' + encodeXmlEntities(opts.catAxisCrossesAt) + '"/>';
     }
     else {
         const isRight = axisPos === 'r' || axisPos === 't';
@@ -4122,9 +4122,9 @@ function makeValAxis(opts, valAxisId) {
             (opts._type === CHART_TYPE.SCATTER || (!!(Array.isArray(opts._type) && opts._type.filter(type => type.type === CHART_TYPE.AREA).length > 0)) ? 'midCat' : 'between') +
             '"/>';
     if (opts.valAxisMajorUnit)
-        strXml += ` <c:majorUnit val="${opts.valAxisMajorUnit}"/>`;
+        strXml += ` <c:majorUnit val="${encodeXmlEntities(opts.valAxisMajorUnit)}"/>`;
     if (opts.valAxisDisplayUnit) {
-        strXml += `<c:dispUnits><c:builtInUnit val="${opts.valAxisDisplayUnit}"/>${opts.valAxisDisplayUnitLabel ? '<c:dispUnitsLbl/>' : ''}</c:dispUnits>`;
+        strXml += `<c:dispUnits><c:builtInUnit val="${encodeXmlEntities(opts.valAxisDisplayUnit)}"/>${opts.valAxisDisplayUnitLabel ? '<c:dispUnitsLbl/>' : ''}</c:dispUnits>`;
     }
     strXml += '</c:valAx>';
     return strXml;
@@ -4141,7 +4141,7 @@ function makeSerAxis(opts, axisId, valAxisId) {
     // Build ser axis tag
     strXml += '<c:serAx>';
     strXml += '  <c:axId val="' + axisId + '"/>';
-    strXml += '  <c:scaling><c:orientation val="' + (opts.serAxisOrientation || (opts.barDir === 'col' ? 'minMax' : 'minMax')) + '"/></c:scaling>';
+    strXml += '  <c:scaling><c:orientation val="' + (encodeXmlEntities(opts.serAxisOrientation) || (opts.barDir === 'col' ? 'minMax' : 'minMax')) + '"/></c:scaling>';
     strXml += '  <c:delete val="' + (opts.serAxisHidden ? '1' : '0') + '"/>';
     strXml += '  <c:axPos val="' + (opts.barDir === 'col' ? 'b' : 'l') + '"/>';
     strXml += opts.serGridLine.style !== 'none' ? createGridLineElement(opts.serGridLine) : '';
@@ -4158,7 +4158,7 @@ function makeSerAxis(opts, axisId, valAxisId) {
     strXml += `  <c:numFmt formatCode="${encodeXmlEntities(opts.serLabelFormatCode) || 'General'}" sourceLinked="0"/>`;
     strXml += '  <c:majorTickMark val="out"/>';
     strXml += '  <c:minorTickMark val="none"/>';
-    strXml += `  <c:tickLblPos val="${opts.serAxisLabelPos || (opts.barDir === 'col' ? 'low' : 'nextTo')}"/>`;
+    strXml += `  <c:tickLblPos val="${encodeXmlEntities(opts.serAxisLabelPos) || (opts.barDir === 'col' ? 'low' : 'nextTo')}"/>`;
     strXml += '  <c:spPr>';
     strXml += '    <a:ln w="12700" cap="flat">';
     strXml += !opts.serAxisLineShow ? '<a:noFill/>' : `<a:solidFill>${createColorElement(opts.serAxisLineColor || DEF_CHART_GRIDLINE.color)}</a:solidFill>`;
@@ -4182,7 +4182,7 @@ function makeSerAxis(opts, axisId, valAxisId) {
     strXml += ' <c:crossAx val="' + valAxisId + '"/>';
     strXml += ' <c:crosses val="autoZero"/>';
     if (opts.serAxisLabelFrequency)
-        strXml += ' <c:tickLblSkip val="' + opts.serAxisLabelFrequency + '"/>';
+        strXml += ' <c:tickLblSkip val="' + encodeXmlEntities(opts.serAxisLabelFrequency) + '"/>';
     // NOTE: units (`serAxisMajorUnit`, `serAxisBaseTimeUnit`, etc.) do not exist for this axis: PowerPoint does not open the file when it has them
     // Close ser axis tag
     strXml += '</c:serAx>';
@@ -4395,10 +4395,14 @@ function download(url_1) {
                 const { statusCode, headers } = res;
                 if (statusCode >= 300 && statusCode < 400 && headers.location) {
                     res.resume(); // (the content is not used)
-                    if (redirects > 0)
+                    try {
+                        if (redirects < 1)
+                            throw new Error('too many redirects');
                         resolve(download(new URL(headers.location, url).href, redirects - 1));
-                    else
-                        reject(new Error('too many redirects'));
+                    }
+                    catch (ex) {
+                        reject(ex); // NOTE: an exception that is not caught here (ex: invalid address) stops the whole process
+                    }
                     return;
                 }
                 if (statusCode < 200 || statusCode >= 300) {
@@ -4497,11 +4501,10 @@ function encodeSlideMediaRels(layout) {
  */
 function createSvgPngPreview(rel) {
     return __awaiter(this, void 0, void 0, function* () {
-        if (isNode) {
-            // NOTE: Node cannot draw an SVG (https://github.com/gitbrent/PptxGenJS/issues/401): PowerPoint shows the SVG itself, older versions show this image
-            rel.data = IMG_BROKEN;
+        // NOTE: Node cannot draw an SVG (https://github.com/gitbrent/PptxGenJS/issues/401), so the preview is the SVG itself:
+        // PowerPoint does not use it (it shows the SVG image), and LibreOffice, which does, recognizes its content
+        if (isNode)
             return 'done';
-        }
         return yield new Promise((resolve, reject) => {
             // A: Create
             const image = new Image();
@@ -4651,18 +4654,6 @@ const RADIUS_ADJUSTMENTS = {
     snip2SameRect: 'adj1',
     snipRoundRect: 'adj1',
 };
-/**
- * Cell margin (TRBL) from a number or an array. Anything else would end up as `NaN` in the file, so use the default margin instead
- * @param {TableCellProps['margin']} margin - margin option
- * @return {number[]} four numbers
- */
-function getCellMargin(margin) {
-    const sides = [0, 1, 2, 3].map(idx => {
-        const side = Array.isArray(margin) ? margin[idx] : typeof margin === 'number' ? margin : null;
-        return side === null || side === undefined ? NaN : Number(side);
-    });
-    return sides.every(side => isNaN(side)) ? DEF_CELL_MARGIN_IN : sides.map(side => side || 0);
-}
 /**
  * Build row arrays into an actual grid to match the XML (ISSUE #36)
  * - row arrays can arrive "lopsided" as in row1:[1,2,3] row2:[3] when first two cols rowspan!
@@ -4877,9 +4868,9 @@ function slideObjectToXml(slide) {
                                 cellOpts[name] = objTabOpts[name];
                         });
                         const cellValign = cellOpts.valign
-                            ? ` anchor="${cellOpts.valign.replace(/^c$/i, 'ctr').replace(/^m$/i, 'ctr').replace('center', 'ctr').replace('middle', 'ctr').replace('top', 't').replace('btm', 'b').replace('bottom', 'b')}"`
+                            ? ` anchor="${encodeXmlEntities(cellOpts.valign.replace(/^c$/i, 'ctr').replace(/^m$/i, 'ctr').replace('center', 'ctr').replace('middle', 'ctr').replace('top', 't').replace('btm', 'b').replace('bottom', 'b'))}"`
                             : '';
-                        const cellTextDir = (cellOpts.textDirection && cellOpts.textDirection !== 'horz') ? ` vert="${cellOpts.textDirection}"` : '';
+                        const cellTextDir = (cellOpts.textDirection && cellOpts.textDirection !== 'horz') ? ` vert="${encodeXmlEntities(cellOpts.textDirection)}"` : '';
                         let fillColor = ((_d = (_c = cell._optImp) === null || _c === void 0 ? void 0 : _c.fill) === null || _d === void 0 ? void 0 : _d.color)
                             ? cell._optImp.fill.color
                             : ((_e = cell._optImp) === null || _e === void 0 ? void 0 : _e.fill) && typeof cell._optImp.fill === 'string'
@@ -4887,18 +4878,8 @@ function slideObjectToXml(slide) {
                                 : '';
                         fillColor = fillColor || cellOpts.fill ? cellOpts.fill : '';
                         const cellFill = fillColor ? genXmlColorSelection(fillColor) : '';
-                        const cellMargin = getCellMargin(cellOpts.margin);
-                        /** FUTURE: DEPRECATED:
-                         * - Backwards-Compat: Oops! Discovered we were still using points for cell margin before v3.8.0 (UGH!)
-                         * - We cant introduce a breaking change before v4.0, so...
-                         */
-                        let cellMarginXml = '';
-                        if (cellMargin.some(margin => margin >= 1)) {
-                            cellMarginXml = ` marL="${valToPts(cellMargin[3])}" marR="${valToPts(cellMargin[1])}" marT="${valToPts(cellMargin[0])}" marB="${valToPts(cellMargin[2])}"`;
-                        }
-                        else {
-                            cellMarginXml = ` marL="${inch2Emu(cellMargin[3])}" marR="${inch2Emu(cellMargin[1])}" marT="${inch2Emu(cellMargin[0])}" marB="${inch2Emu(cellMargin[2])}"`;
-                        }
+                        const [marT, marR, marB, marL] = getCellMarginEmu(cellOpts.margin);
+                        const cellMarginXml = ` marL="${marL}" marR="${marR}" marT="${marT}" marB="${marB}"`;
                         // FUTURE: Cell NOWRAP property (textwrap: add to a:tcPr (horzOverflow="overflow" or whatever options exist)
                         // 4: Set CELL content and properties ==================================
                         strXml += `<a:tc${cellSpanAttrStr}>${genXmlTextBody(cell)}<a:tcPr${cellMarginXml}${cellValign}${cellTextDir}>`;
@@ -5026,7 +5007,7 @@ function slideObjectToXml(slide) {
                     strSlideXml += '</a:custGeom>';
                 }
                 else {
-                    strSlideXml += '<a:prstGeom prst="' + slideItemObj.shape + '"><a:avLst>';
+                    strSlideXml += '<a:prstGeom prst="' + encodeXmlEntities(slideItemObj.shape) + '"><a:avLst>';
                     if (slideItemObj.options.rectRadius) {
                         // NOTE: An adjustment that the shape does not have triggers "needs repair"
                         const adjName = RADIUS_ADJUSTMENTS[slideItemObj.shape];
@@ -5053,11 +5034,11 @@ function slideObjectToXml(slide) {
                     if (slideItemObj.options.line.color)
                         strSlideXml += genXmlColorSelection(slideItemObj.options.line);
                     if (slideItemObj.options.line.dashType)
-                        strSlideXml += `<a:prstDash val="${slideItemObj.options.line.dashType}"/>`;
+                        strSlideXml += `<a:prstDash val="${encodeXmlEntities(slideItemObj.options.line.dashType)}"/>`;
                     if (slideItemObj.options.line.beginArrowType)
-                        strSlideXml += `<a:headEnd type="${slideItemObj.options.line.beginArrowType}"/>`;
+                        strSlideXml += `<a:headEnd type="${encodeXmlEntities(slideItemObj.options.line.beginArrowType)}"/>`;
                     if (slideItemObj.options.line.endArrowType)
-                        strSlideXml += `<a:tailEnd type="${slideItemObj.options.line.endArrowType}"/>`;
+                        strSlideXml += `<a:tailEnd type="${encodeXmlEntities(slideItemObj.options.line.endArrowType)}"/>`;
                     // FUTURE: `endArrowSize` < a: headEnd type = "arrow" w = "lg" len = "lg" /> 'sm' | 'med' | 'lg'(values are 1 - 9, making a 3x3 grid of w / len possibilities)
                     strSlideXml += '</a:ln>';
                 }
@@ -5236,7 +5217,7 @@ function slideObjectToXml(slide) {
             strSlideXml += ` bIns="${valToPts(slide._slideNumberProps.margin || 0)}"`;
         }
         if (slide._slideNumberProps.valign) {
-            strSlideXml += ` anchor="${slide._slideNumberProps.valign.replace('top', 't').replace('middle', 'ctr').replace('bottom', 'b')}"`;
+            strSlideXml += ` anchor="${encodeXmlEntities(slide._slideNumberProps.valign.replace('top', 't').replace('middle', 'ctr').replace('bottom', 'b'))}"`;
         }
         strSlideXml += '/>';
         strSlideXml += '  <a:lstStyle><a:lvl1pPr>';
@@ -5286,7 +5267,7 @@ function slideObjectRelationsToXml(slide, defaultRels) {
         lastRid = Math.max(lastRid, rel.rId);
         if (rel.type.toLowerCase().includes('hyperlink')) {
             if (rel.data === 'slide') {
-                strXml += `<Relationship Id="rId${rel.rId}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide" Target="../slides/slide${rel.Target}.xml"/>`;
+                strXml += `<Relationship Id="rId${rel.rId}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide" Target="../slides/slide${encodeXmlEntities(rel.Target)}.xml"/>`;
             }
             else {
                 strXml += `<Relationship Id="rId${rel.rId}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink" Target="${rel.Target}" TargetMode="External"/>`;
@@ -5388,7 +5369,7 @@ function genXmlParagraphProperties(textObj, isDefault) {
                 bulletMarL = valToPts(textObj.options.bullet.indent);
             if (((_c = textObj.options.bullet.type) === null || _c === void 0 ? void 0 : _c.toString().toLowerCase()) === 'number') {
                 paragraphPropXml += ` marL="${textObj.options.indentLevel && textObj.options.indentLevel > 0 ? bulletMarL + bulletMarL * textObj.options.indentLevel : bulletMarL}" indent="-${bulletMarL}"`;
-                strXmlBullet = `<a:buSzPct val="100000"/><a:buFont typeface="+mj-lt"/><a:buAutoNum type="${textObj.options.bullet.style || 'arabicPeriod'}" startAt="${textObj.options.bullet.numberStartAt || textObj.options.bullet.startAt || '1'}"/>`;
+                strXmlBullet = `<a:buSzPct val="100000"/><a:buFont typeface="+mj-lt"/><a:buAutoNum type="${encodeXmlEntities(textObj.options.bullet.style) || 'arabicPeriod'}" startAt="${Math.round(Number(textObj.options.bullet.numberStartAt || textObj.options.bullet.startAt)) || 1}"/>`;
             }
             else if (textObj.options.bullet.characterCode) {
                 let bulletCode = `&#x${textObj.options.bullet.characterCode};`;
@@ -5427,7 +5408,7 @@ function genXmlParagraphProperties(textObj, isDefault) {
         }
         // OPTION: tabStops
         if (textObj.options.tabStops && Array.isArray(textObj.options.tabStops)) {
-            const tabStopsXml = textObj.options.tabStops.map(stop => `<a:tab pos="${inch2Emu(stop.position || 1)}" algn="${stop.alignment || 'l'}"/>`).join('');
+            const tabStopsXml = textObj.options.tabStops.map(stop => `<a:tab pos="${inch2Emu(stop.position || 1)}" algn="${encodeXmlEntities(stop.alignment) || 'l'}"/>`).join('');
             strXmlTabStops = `<a:tabLst>${tabStopsXml}</a:tabLst>`;
         }
         // B: Close Paragraph-Properties
@@ -5454,13 +5435,13 @@ function genXmlTextRunProperties(opts, isDefault) {
     runProps += opts.fontSize ? ` sz="${Math.round(opts.fontSize * 100)}"` : ''; // NOTE: Use round so sizes like '7.5' wont cause corrupt presentations
     runProps += (opts === null || opts === void 0 ? void 0 : opts.bold) ? ` b="${opts.bold ? '1' : '0'}"` : '';
     runProps += (opts === null || opts === void 0 ? void 0 : opts.italic) ? ` i="${opts.italic ? '1' : '0'}"` : '';
-    runProps += (opts === null || opts === void 0 ? void 0 : opts.strike) ? ` strike="${typeof opts.strike === 'string' ? opts.strike : 'sngStrike'}"` : '';
+    runProps += (opts === null || opts === void 0 ? void 0 : opts.strike) ? ` strike="${typeof opts.strike === 'string' ? encodeXmlEntities(opts.strike) : 'sngStrike'}"` : '';
     if (typeof opts.underline === 'object' && ((_a = opts.underline) === null || _a === void 0 ? void 0 : _a.style)) {
-        runProps += ` u="${opts.underline.style}"`;
+        runProps += ` u="${encodeXmlEntities(opts.underline.style)}"`;
     }
     else if (typeof opts.underline === 'string') {
         // DEPRECATED: opts.underline is an object as of v3.5.0
-        runProps += ` u="${String(opts.underline)}"`;
+        runProps += ` u="${encodeXmlEntities(opts.underline)}"`;
     }
     else if (opts.hyperlink) {
         runProps += ' u="sng"';
@@ -5581,7 +5562,7 @@ function genXmlBodyProperties(slideObject) {
         if (slideObject.options._bodyProp.anchor)
             bodyProperties += ' anchor="' + slideObject.options._bodyProp.anchor + '"'; // VALS: [t,ctr,b]
         if (slideObject.options._bodyProp.vert)
-            bodyProperties += ' vert="' + slideObject.options._bodyProp.vert + '"'; // VALS: [eaVert,horz,mongolianVert,vert,vert270,wordArtVert,wordArtVertRtl]
+            bodyProperties += ' vert="' + encodeXmlEntities(slideObject.options._bodyProp.vert) + '"'; // VALS: [eaVert,horz,mongolianVert,vert,vert270,wordArtVert,wordArtVertRtl]
         // E: Close <a:bodyPr element
         bodyProperties += '>';
         /**
@@ -5602,13 +5583,15 @@ function genXmlBodyProperties(slideObject) {
         }
         //
         // DEPRECATED: below (@deprecated v3.3.0)
-        if (slideObject.options.shrinkText)
+        // NOTE: there can only be one kind of fit, so these only count when `fit` is not used
+        const hasFit = ['shrink', 'resize'].includes(slideObject.options.fit);
+        if (slideObject.options.shrinkText && !hasFit)
             bodyProperties += '<a:normAutofit/>'; // MS-PPT > Format shape > Text Options: "Shrink text on overflow"
         /* DEPRECATED: below (@deprecated v3.3.0)
          * MS-PPT > Format shape > Text Options: "Resize shape to fit text" [spAutoFit]
          * NOTE: Use of '<a:noAutofit/>' in lieu of '' below causes issues in PPT-2013
          */
-        bodyProperties += slideObject.options._bodyProp.autoFit ? '<a:spAutoFit/>' : '';
+        bodyProperties += slideObject.options._bodyProp.autoFit && !hasFit && !slideObject.options.shrinkText ? '<a:spAutoFit/>' : '';
         // LAST: Close _bodyProp
         bodyProperties += '</a:bodyPr>';
     }
@@ -5715,11 +5698,13 @@ function genXmlTextBody(slideObj) {
     // STEP 5: Group textObj into lines by checking for lineBreak, bullets, alignment change, etc.
     const arrLines = [];
     let arrTexts = [];
+    // NOTE: with `align`, texts that use `breakLine` choose their own paragraphs: a bullet can be made of several runs
+    const hasBreakLine = arrTextObjects.some(textObj => textObj.options.breakLine);
     arrTextObjects.forEach((textObj, idx) => {
         // A: Align or Bullet trigger new line
         if (arrTexts.length > 0 && (textObj.options.align || opts.align)) {
             // Only start a new paragraph when align *changes*, or for each bullet
-            if (textObj.options.bullet || textObj.options.align !== arrTextObjects[idx - 1].options.align) {
+            if ((textObj.options.bullet && !hasBreakLine) || textObj.options.align !== arrTextObjects[idx - 1].options.align) {
                 arrLines.push(arrTexts);
                 arrTexts = [];
             }
@@ -6305,7 +6290,7 @@ function makeXmlViewProps() {
  *  OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
  *  SOFTWARE.
  */
-const VERSION = '4.0.1';
+const VERSION = '4.1.0';
 /** Layouts are numbered after the slides: this number is part of the media file names, so it must be out of reach for a slide */
 const LAYOUT_NUM_BASE = 1000000;
 class PptxGenJS {
