@@ -8,6 +8,7 @@ const path = require('node:path')
 const assert = require('node:assert/strict')
 const JSZip = require('jszip')
 const { SaxesParser } = require('saxes')
+const { chartProblems } = require('./chart-schema.js')
 const PptxGenJS = require('../../src/bld/pptxgen.cjs.js')
 
 /** 1x1 transparent PNG */
@@ -109,13 +110,7 @@ function deckProblems (pkg) {
 			const twice = ids.filter((id, idx) => ids.indexOf(id) !== idx)
 			if (twice.length > 0) problems.push(`${name}: duplicate shape id ${[...new Set(twice)].join(', ')}`)
 		}
-		if (/^ppt\/charts\/[^/]+\.xml$/.test(name)) {
-			const plot = find(root, 'c:plotArea')
-			const axes = plot.children.filter(node => /^c:(cat|val|date|ser)Ax$/.test(node.name)).map(node => find(node, 'c:axId').attrs.val)
-			const used = plot.children.filter(node => /Chart$/.test(node.name)).flatMap(node => node.children.filter(child => child.name === 'c:axId').map(child => child.attrs.val))
-			for (const id of used) if (!axes.includes(id)) problems.push(`${name}: axis ${id} is used but not defined`)
-			for (const id of axes) if (!used.includes(id)) problems.push(`${name}: axis ${id} is defined but not used`)
-		}
+		if (/^ppt\/charts\/[^/]+\.xml$/.test(name)) problems.push(...chartProblems(root).map(problem => `${name}: ${problem}`))
 	}
 	return problems
 }
@@ -149,7 +144,20 @@ async function makeSlide (build) {
 	return Object.assign(deck, { slide: deck.xml['ppt/slides/slide1.xml'] })
 }
 
+/** Cells of a workbook embedded in a presentation, ex: `{ A2: 'Jan', B2: 12 }`. */
+function readCells (workbook) {
+	const strings = findAll(workbook.xml['xl/sharedStrings.xml'], 'si').map(node => findAll(node, 't').map(({ text }) => text).join(''))
+	const cells = {}
+	for (const node of findAll(workbook.xml['xl/worksheets/sheet1.xml'], 'c')) {
+		const text = find(node, 'v').text
+		assert.notEqual(text, '', `${node.attrs.r} has an empty value`)
+		if (node.attrs.t === 's') assert.ok(Number(text) < strings.length, `${node.attrs.r} points to a missing string`)
+		cells[node.attrs.r] = node.attrs.t === 's' ? strings[Number(text)] : Number(text)
+	}
+	return cells
+}
+
 /** Name of the first part in a folder, ex: `partName(deck, 'ppt/charts/')`. */
 const partName = (deck, prefix) => Object.keys(deck.parts).find(name => name.startsWith(prefix) && /\.(xml|xlsx)$/.test(name) && !name.includes('_rels'))
 
-module.exports = { PNG, PptxGenJS, childNames, find, findAll, makeDeck, makeSlide, openDeck, parseXml, partName, readPackage }
+module.exports = { PNG, PptxGenJS, childNames, find, findAll, makeDeck, makeSlide, openDeck, parseXml, partName, readCells, readPackage }

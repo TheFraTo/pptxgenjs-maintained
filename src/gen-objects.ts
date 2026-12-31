@@ -167,6 +167,17 @@ export function addChartDefinition(target: PresSlide, type: CHART_NAME | IChartM
 		}
 	}
 
+	// Check data now: otherwise it fails (or gives a damaged file) when the presentation is exported, without saying which chart is wrong
+	const chartTypes = Object.values(CHART_TYPE) as string[]
+	const charts = Array.isArray(type) ? type : [{ type, data }]
+	charts.forEach(chart => {
+		if (!chartTypes.includes(chart?.type)) throw new Error(`addChart: unknown chart type "${String(chart?.type)}". Use one of: ${chartTypes.join(', ')}`)
+		if (!Array.isArray(chart.data) || chart.data.length === 0) throw new Error('addChart: `data` must have at least one series')
+		if (charts.length > 1 && [CHART_TYPE.BAR3D, CHART_TYPE.BUBBLE, CHART_TYPE.BUBBLE3D].includes(chart.type as CHART_TYPE)) {
+			throw new Error(`addChart: "${chart.type}" charts cannot be combined with other ones in PowerPoint`)
+		}
+	})
+
 	const chartId = ++_chartCounter
 	const resultObject = {
 		_type: null,
@@ -194,6 +205,7 @@ export function addChartDefinition(target: PresSlide, type: CHART_NAME | IChartM
 	}
 	tmpData.forEach((item, i) => {
 		item._dataIndex = i
+		item.values = item.values || []
 
 		// Converts the 'labels' array from string[] to string[][] (or the respective primitive type), if needed
 		if (item.labels !== undefined && !Array.isArray(item.labels[0])) {
@@ -242,25 +254,6 @@ export function addChartDefinition(target: PresSlide, type: CHART_NAME | IChartM
 	}
 	if (options.barGrouping?.includes('tacked')) {
 		if (!options.barGapWidthPct) options.barGapWidthPct = 50
-	}
-	// Clean up and validate data label positions
-	// REFERENCE: https://docs.microsoft.com/en-us/openspecs/office_standards/ms-oi29500/e2b1697c-7adc-463d-9081-3daef72f656f?redirectedfrom=MSDN
-	if (options.dataLabelPosition) {
-		if (options._type === CHART_TYPE.AREA || options._type === CHART_TYPE.BAR3D || options._type === CHART_TYPE.DOUGHNUT || options._type === CHART_TYPE.RADAR) { delete options.dataLabelPosition }
-		if (options._type === CHART_TYPE.PIE) {
-			if (!['bestFit', 'ctr', 'inEnd', 'outEnd'].includes(options.dataLabelPosition)) delete options.dataLabelPosition
-		}
-		if (options._type === CHART_TYPE.BUBBLE || options._type === CHART_TYPE.BUBBLE3D || options._type === CHART_TYPE.LINE || options._type === CHART_TYPE.SCATTER) {
-			if (!['b', 'ctr', 'l', 'r', 't'].includes(options.dataLabelPosition)) delete options.dataLabelPosition
-		}
-		if (options._type === CHART_TYPE.BAR) {
-			if (!['stacked', 'percentStacked'].includes(options.barGrouping || '')) {
-				if (!['ctr', 'inBase', 'inEnd'].includes(options.dataLabelPosition)) delete options.dataLabelPosition
-			}
-			if (!['clustered'].includes(options.barGrouping || '')) {
-				if (!['ctr', 'inBase', 'inEnd', 'outEnd'].includes(options.dataLabelPosition)) delete options.dataLabelPosition
-			}
-		}
 	}
 	options.dataLabelBkgrdColors = options.dataLabelBkgrdColors || !options.dataLabelBkgrdColors ? options.dataLabelBkgrdColors : false
 	if (!['b', 'l', 'r', 't', 'tr'].includes(options.legendPos || '')) options.legendPos = 'r'

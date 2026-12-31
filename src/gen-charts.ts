@@ -19,9 +19,84 @@ import {
 	LETTERS,
 	ONEPT,
 } from './core-enums'
-import { IChartOptsLib, ISlideRelChart, ShadowProps, IChartPropsTitle, OptsChartGridLine, IOptsChartData, ChartLineCap } from './core-interfaces'
-import { createColorElement, genXmlColorSelection, convertRotationDegrees, encodeXmlEntities, getUuid, valToPts } from './gen-utils'
+import { IChartMulti, IChartOptsLib, ISlideRelChart, ShadowProps, IChartPropsTitle, OptsChartGridLine, IOptsChartData, ChartLineCap } from './core-interfaces'
+import { createColorElement, createShadowElement, genXmlColorSelection, convertRotationDegrees, encodeXmlEntities, getUuid, valToPts } from './gen-utils'
 import JSZip from 'jszip'
+
+/** Charts without categories: they have numbers on both axes */
+const isXYChart = (type: CHART_NAME): boolean => type === CHART_TYPE.SCATTER || type === CHART_TYPE.BUBBLE || type === CHART_TYPE.BUBBLE3D
+const isBubbleChart = (type: CHART_NAME): boolean => type === CHART_TYPE.BUBBLE || type === CHART_TYPE.BUBBLE3D
+
+/** Anything else than a number in a chart (empty text, `NaN`, etc.) makes PowerPoint refuse the file: these points must be left out */
+const isNumeric = (value: unknown): boolean => value !== null && value !== undefined && value !== '' && typeof value !== 'boolean' && isFinite(Number(value))
+
+const clamp = (value: number, min: number, max: number): number => Math.round(Math.min(Math.max(Number(value) || 0, min), max))
+
+/** Categories are written as numbers when a date/number format is given for them, unless some of them are not numbers */
+const hasNumericLabels = (labels: string[][], opts: IChartOptsLib): boolean => !!opts.catLabelFormatCode && !!labels?.[0] && labels[0].every(label => !label || isNumeric(label))
+
+/** Number of columns used by the categories in the worksheet, before the ones of the series */
+function getLabelCols (rel: ISlideRelChart): number {
+	return isXYChart(rel.opts._type as CHART_NAME) ? 0 : rel.data.find(obj => obj.labels)?.labels.length || 1
+}
+
+/**
+ * Content of the worksheet of a chart. NOTE: the formulas in the chart (`<c:f>`) point to these cells
+ * @param {ISlideRelChart} rel - chart object
+ * @return {Array<Array<string | number>>} rows of cells
+ * @example bar, line, etc. (the last columns of categories have the most detailed ones)
+ *  |/|---A--|---B--|---C--|---D--|
+ *  |1|      |      | West | East |
+ *  |2| Mech | Gear |  11  |  0   |
+ *  |3|      | Motr |  3   |  4   |
+ * @example scatter
+ *  |1| X-Values | Y-AxisB | Y-AxisC |
+ *  |2|    1     |    2    |    3    |
+ * @example bubble
+ *  |1| X-Values | Y-Axis1 | Size1 | Y-Axis2 | Size2 |
+ *  |2|    1     |    2    |   10  |    3    |   20  |
+ */
+function getSheetRows (rel: ISlideRelChart): Array<Array<string | number>> {
+	const { data, opts } = rel
+	const type = opts._type as CHART_NAME
+	const cols: Array<Array<string | number>> = []
+
+	if (!isXYChart(type)) {
+		const labels = data.find(obj => obj.labels)?.labels || [[]]
+		const isNumber = hasNumericLabels(labels, opts)
+		labels.slice().reverse().forEach(labelsGroup => cols.push(['', ...labelsGroup.map(label => isNumber && label ? Number(label) : label)]))
+	}
+	data.forEach((obj, idx) => {
+		const name = isXYChart(type) && idx === 0 ? (isBubbleChart(type) ? 'X-Values' : (obj.name || 'X-Values').replace('X-Axis', 'X-Values')) : obj.name
+		cols.push([name, ...(obj.values || []).map(value => isNumeric(value) ? Number(value) : '')])
+		if (isBubbleChart(type) && idx > 0) cols.push([`Size${idx}`, ...(obj.sizes || []).map(value => isNumeric(value) ? Number(value) : '')])
+	})
+
+	return Array.from({ length: Math.max(...cols.map(col => col.length)) }, (_row, rowIdx) => cols.map(col => col[rowIdx] ?? ''))
+}
+
+/** Reference to numbers of the worksheet, with a copy of them */
+function createNumRef (formula: string, values: unknown[], formatCode?: string): string {
+	return `<c:numRef><c:f>${formula}</c:f><c:numCache><c:formatCode>${encodeXmlEntities(formatCode) || 'General'}</c:formatCode><c:ptCount val="${values.length}"/>` +
+		values.map((value, idx) => isNumeric(value) ? `<c:pt idx="${idx}"><c:v>${Number(value)}</c:v></c:pt>` : '').join('') +
+		'</c:numCache></c:numRef>'
+}
+
+/** Labels of a series or level: as in a worksheet, there is no point for an empty one */
+function createStrPoints (labels: unknown[]): string {
+	return labels.map((label, idx) => (label || label === 0) ? `<c:pt idx="${idx}"><c:v>${encodeXmlEntities(String(label))}</c:v></c:pt>` : '').join('')
+}
+
+/** Reference to texts of the worksheet, with a copy of them */
+function createStrRef (formula: string, labels: unknown[]): string {
+	return `<c:strRef><c:f>${formula}</c:f><c:strCache><c:ptCount val="${labels.length}"/>${createStrPoints(labels)}</c:strCache></c:strRef>`
+}
+
+/** Cells of a column of the worksheet, without its header */
+function getColRange (colIndex: number, count: number): string {
+	const col = getExcelColName(colIndex)
+	return `Sheet1!$${col}$2:$${col}$${count + 1}`
+}
 
 /**
  * Based on passed data, creates Excel Worksheet that is used as a data source for a chart.
@@ -30,21 +105,17 @@ import JSZip from 'jszip'
  * @return {Promise} promise of generating the XLSX file
  */
 export async function createExcelWorksheet (chartObject: ISlideRelChart, zip: JSZip): Promise<string> {
-	const data = chartObject.data
-
 	return await new Promise((resolve, reject) => {
 		const zipExcel = new JSZip()
-		const intBubbleCols = (data.length - 1) * 2 + 1 // 1 for "X-Values", then 2 for every Y-Axis
-		const IS_MULTI_CAT_AXES = data[0]?.labels?.length > 1
+		const rows = getSheetRows(chartObject)
+		const lastCell = `${getExcelColName(rows[0].length)}${rows.length}`
 
 		// A: Add folders
 		zipExcel.folder('_rels')
 		zipExcel.folder('docProps')
 		zipExcel.folder('xl/_rels')
-		zipExcel.folder('xl/tables')
 		zipExcel.folder('xl/theme')
 		zipExcel.folder('xl/worksheets')
-		zipExcel.folder('xl/worksheets/_rels')
 
 		// B: Add core contents
 		{
@@ -58,7 +129,6 @@ export async function createExcelWorksheet (chartObject: ISlideRelChart, zip: JS
 				'  <Override PartName="/xl/theme/theme1.xml" ContentType="application/vnd.openxmlformats-officedocument.theme+xml"/>' +
 				'  <Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>' +
 				'  <Override PartName="/xl/sharedStrings.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sharedStrings+xml"/>' +
-				'  <Override PartName="/xl/tables/table1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.table+xml"/>' +
 				'  <Override PartName="/docProps/core.xml" ContentType="application/vnd.openxmlformats-package.core-properties+xml"/>' +
 				'  <Override PartName="/docProps/app.xml" ContentType="application/vnd.openxmlformats-officedocument.extended-properties+xml"/>' +
 				'</Types>\n'
@@ -126,390 +196,44 @@ export async function createExcelWorksheet (chartObject: ISlideRelChart, zip: JS
 				'<calcPr calcId="0" concurrentCalc="0"/>' +
 				'</workbook>\n'
 			)
+		}
+
+		// worksheets/sheet1.xml, sharedStrings.xml
+		// NOTE: Do not add a table (`tables/table1.xml`) for the data: chart data can be edited without it, and Excel says that the workbook is damaged when it is not exact
+		{
+			const sharedStrings: string[] = []
+			const strIndexes = new Map<string, number>()
+			let strCount = 0
+
+			const strRows = rows.map((cells, rowIdx) => {
+				const strCells = cells.map((cell, colIdx) => {
+					const ref = `${getExcelColName(colIdx + 1)}${rowIdx + 1}`
+					if (cell === '' || cell === null || cell === undefined) return '' // empty cells must be left out
+					if (typeof cell === 'number') return `<c r="${ref}"><v>${cell}</v></c>`
+
+					strCount++
+					if (!strIndexes.has(cell)) strIndexes.set(cell, sharedStrings.push(`<si><t xml:space="preserve">${encodeXmlEntities(cell)}</t></si>`) - 1)
+					return `<c r="${ref}" t="s"><v>${strIndexes.get(cell)}</v></c>`
+				})
+				return `<row r="${rowIdx + 1}" spans="1:${cells.length}">${strCells.join('')}</row>`
+			})
+
 			zipExcel.file(
-				'xl/worksheets/_rels/sheet1.xml.rels',
+				'xl/worksheets/sheet1.xml',
 				'<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
-				'<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' +
-				'<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/table" Target="../tables/table1.xml"/>' +
-				'</Relationships>\n'
+				'<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006" mc:Ignorable="x14ac" xmlns:x14ac="http://schemas.microsoft.com/office/spreadsheetml/2009/9/ac">' +
+				`<dimension ref="A1:${lastCell}"/>` +
+				'<sheetViews><sheetView tabSelected="1" workbookViewId="0"><selection activeCell="B1" sqref="B1"/></sheetView></sheetViews>' +
+				'<sheetFormatPr baseColWidth="10" defaultRowHeight="16"/>' +
+				`<sheetData>${strRows.join('')}</sheetData>` +
+				'<pageMargins left="0.7" right="0.7" top="0.75" bottom="0.75" header="0.3" footer="0.3"/>' +
+				'</worksheet>\n'
 			)
-		}
-
-		// sharedStrings.xml
-		{
-			// A: Start XML
-			let strSharedStrings = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
-			if (chartObject.opts._type === CHART_TYPE.BUBBLE || chartObject.opts._type === CHART_TYPE.BUBBLE3D) {
-				strSharedStrings += `<sst xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" count="${intBubbleCols}" uniqueCount="${intBubbleCols}">`
-			} else if (chartObject.opts._type === CHART_TYPE.SCATTER) {
-				strSharedStrings += `<sst xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" count="${data.length}" uniqueCount="${data.length}">`
-			} else if (IS_MULTI_CAT_AXES) {
-				let totCount = data.length
-				data[0].labels.forEach(arrLabel => (totCount += arrLabel.filter(label => label && label !== '').length))
-				strSharedStrings += `<sst xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" count="${totCount}" uniqueCount="${totCount}">`
-				strSharedStrings += '<si><t/></si>'
-			} else {
-				// series names + all labels of one series + number of label groups (data.labels.length) of one series (i.e. how many times the blank string is used)
-				const totCount = data.length + data[0].labels.length * data[0].labels[0].length + data[0].labels.length
-				// series names + labels of one series + blank string (same for all label groups)
-				const unqCount = data.length + data[0].labels.length * data[0].labels[0].length + 1
-				// start `sst`
-				strSharedStrings += `<sst xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" count="${totCount}" uniqueCount="${unqCount}">`
-				// B: Add 'blank' for A1, B1, ..., of every label group inside data[n].labels
-				strSharedStrings += '<si><t xml:space="preserve"></t></si>'
-			}
-
-			// C: Add `name`/Series
-			if (chartObject.opts._type === CHART_TYPE.BUBBLE || chartObject.opts._type === CHART_TYPE.BUBBLE3D) {
-				data.forEach((objData, idx) => {
-					if (idx === 0) strSharedStrings += '<si><t>X-Axis</t></si>'
-					else {
-						strSharedStrings += `<si><t>${encodeXmlEntities(objData.name || `Y-Axis${idx}`)}</t></si>`
-						strSharedStrings += `<si><t>${encodeXmlEntities(`Size${idx}`)}</t></si>`
-					}
-				})
-			} else {
-				data.forEach(objData => {
-					strSharedStrings += `<si><t>${encodeXmlEntities((objData.name || ' ').replace('X-Axis', 'X-Values'))}</t></si>`
-				})
-			}
-
-			// D: Add `labels`/Categories
-			if (chartObject.opts._type !== CHART_TYPE.BUBBLE && chartObject.opts._type !== CHART_TYPE.BUBBLE3D && chartObject.opts._type !== CHART_TYPE.SCATTER) {
-				// Use forEach backwards & check for '' to support multi-cat axes
-				data[0].labels
-					.slice()
-					.reverse()
-					.forEach(labelsGroup => {
-						labelsGroup
-							.filter(label => label && label !== '')
-							.forEach(label => {
-								strSharedStrings += `<si><t>${encodeXmlEntities(label)}</t></si>`
-							})
-					})
-			}
-
-			// DONE:
-			strSharedStrings += '</sst>\n'
-			zipExcel.file('xl/sharedStrings.xml', strSharedStrings)
-		}
-
-		// tables/table1.xml
-		{
-			let strTableXml = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
-			if (chartObject.opts._type === CHART_TYPE.BUBBLE || chartObject.opts._type === CHART_TYPE.BUBBLE3D) {
-				strTableXml += `<table xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" id="1" name="Table1" displayName="Table1" ref="A1:${getExcelColName(intBubbleCols)}${intBubbleCols}" totalsRowShown="0">`
-				strTableXml += `<tableColumns count="${intBubbleCols}">`
-				let idxColLtr = 1
-				data.forEach((obj, idx) => {
-					if (idx === 0) {
-						strTableXml += `<tableColumn id="${idx + 1}" name="X-Values"/>`
-					} else {
-						strTableXml += `<tableColumn id="${idx + idxColLtr}" name="${encodeXmlEntities(obj.name)}"/>`
-						idxColLtr++
-						strTableXml += `<tableColumn id="${idx + idxColLtr}" name="Size${idx}"/>`
-					}
-				})
-			} else if (chartObject.opts._type === CHART_TYPE.SCATTER) {
-				strTableXml += `<table xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" id="1" name="Table1" displayName="Table1" ref="A1:${getExcelColName(data.length)}${data[0].values.length + 1}" totalsRowShown="0">`
-				strTableXml += `<tableColumns count="${data.length}">`
-				data.forEach((_obj, idx) => {
-					strTableXml += `<tableColumn id="${idx + 1}" name="${idx === 0 ? 'X-Values' : 'Y-Value '}${idx}"/>`
-				})
-			} else {
-				strTableXml += `<table xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" id="1" name="Table1" displayName="Table1" ref="A1:${getExcelColName(data.length + data[0].labels.length)}${data[0].labels[0].length + 1}'" totalsRowShown="0">`
-				strTableXml += `<tableColumns count="${data.length + data[0].labels.length}">`
-				data[0].labels.forEach((_labelsGroup, idx) => {
-					strTableXml += `<tableColumn id="${idx + 1}" name="Column${idx + 1}"/>`
-				})
-				data.forEach((obj, idx) => {
-					strTableXml += `<tableColumn id="${idx + data[0].labels.length + 1}" name="${encodeXmlEntities(obj.name)}"/>`
-				})
-			}
-			strTableXml += '</tableColumns>'
-			strTableXml += '<tableStyleInfo showFirstColumn="0" showLastColumn="0" showRowStripes="1" showColumnStripes="0"/>'
-			strTableXml += '</table>'
-			zipExcel.file('xl/tables/table1.xml', strTableXml)
-		}
-
-		// worksheets/sheet1.xml
-		{
-			let strSheetXml = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
-			strSheetXml +=
-				'<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006" mc:Ignorable="x14ac" xmlns:x14ac="http://schemas.microsoft.com/office/spreadsheetml/2009/9/ac">'
-
-			if (chartObject.opts._type === CHART_TYPE.BUBBLE || chartObject.opts._type === CHART_TYPE.BUBBLE3D) {
-				strSheetXml += `<dimension ref="A1:${getExcelColName(intBubbleCols)}${data[0].values.length + 1}"/>`
-			} else if (chartObject.opts._type === CHART_TYPE.SCATTER) {
-				strSheetXml += `<dimension ref="A1:${getExcelColName(data.length)}${data[0].values.length + 1}"/>`
-			} else {
-				strSheetXml += `<dimension ref="A1:${getExcelColName(data.length + 1)}${data[0].values.length + 1}"/>`
-			}
-
-			strSheetXml += '<sheetViews><sheetView tabSelected="1" workbookViewId="0"><selection activeCell="B1" sqref="B1"/></sheetView></sheetViews>'
-			strSheetXml += '<sheetFormatPr baseColWidth="10" defaultRowHeight="16"/>'
-			if (chartObject.opts._type === CHART_TYPE.BUBBLE || chartObject.opts._type === CHART_TYPE.BUBBLE3D) {
-				// UNUSED: strSheetXml += `<cols><col min="1" max="${data.length}" width="11" customWidth="1" /></cols>`
-
-				/* EX: INPUT: `data`
-				[
-					{ name:'X-Axis'  , values:[10,11,12,13,14,15,16,17,18,19,20] },
-					{ name:'Y-Axis 1', values:[ 1, 6, 7, 8, 9], sizes:[ 4, 5, 6, 7, 8] },
-					{ name:'Y-Axis 2', values:[33,32,42,53,63], sizes:[11,12,13,14,15] }
-				];
-				*/
-				/* EX: OUTPUT: bubbleChart Worksheet:
-					-|----A-----|------B-----|------C-----|------D-----|------E-----|
-					1| X-Values | Y-Values 1 | Y-Sizes 1  | Y-Values 2 | Y-Sizes 2  |
-					2|    11    |     22     |      4     |     33     |      8     |
-					-|----------|------------|------------|------------|------------|
-				*/
-				strSheetXml += '<sheetData>'
-
-				// A: Create header row first (NOTE: Start at index=1 as headers cols start with 'B')
-				strSheetXml += `<row r="1" spans="1:${intBubbleCols}">`
-				strSheetXml += '<c r="A1" t="s"><v>0</v></c>'
-				for (let idx = 1; idx < intBubbleCols; idx++) {
-					strSheetXml += `<c r="${getExcelColName(idx + 1)}1" t="s"><v>${idx}</v></c>` // NOTE: add `t="s"` for label cols!
-				}
-				strSheetXml += '</row>'
-
-				// B: Add row for each X-Axis value (Y-Axis* value is optional)
-				data[0].values.forEach((val, idx) => {
-					// Leading col is reserved for the 'X-Axis' value, so hard-code it, then loop over col values
-					strSheetXml += `<row r="${idx + 2}" spans="1:${intBubbleCols}">`
-					strSheetXml += `<c r="A${idx + 2}"><v>${val}</v></c>`
-					// Add Y-Axis 1->N (idy=0 = Xaxis)
-					let idxColLtr = 2
-					for (let idy = 1; idy < data.length; idy++) {
-						// y-value
-						strSheetXml += `<c r="${getExcelColName(idxColLtr)}${idx + 2}"><v>${data[idy].values[idx] || ''}</v></c>`
-						idxColLtr++
-						// y-size
-						strSheetXml += `<c r="${getExcelColName(idxColLtr)}${idx + 2}"><v>${data[idy].sizes[idx] || ''}</v></c>`
-						idxColLtr++
-					}
-					strSheetXml += '</row>'
-				})
-			} else if (chartObject.opts._type === CHART_TYPE.SCATTER) {
-				/* UNUSED:
-					strSheetXml += '<cols>'
-					strSheetXml += '<col min="1" max="' + data.length + '" width="11" customWidth="1" />'
-					//data.forEach((obj,idx)=>{ strSheetXml += '<col min="'+(idx+1)+'" max="'+(idx+1)+'" width="11" customWidth="1" />' });
-					strSheetXml += '</cols>'
-				*/
-				/* EX: INPUT: `data`
-					[
-						{ name:'X-AxisA', values:[ 1, 2, 3, 4, 5] },
-						{ name:'Y-AxisB', values:[ 2,22,42,52,62] },
-						{ name:'Y-AxisC', values:[ 3,33,43,53,63] }
-					];
-				*/
-				/* EX: OUTPUT: sheet1.xml:
-					-|----A----|----B----|----C----|
-					1| X-AxisA | Y-AxisB | Y-AxisC |
-					2|    1    |    2    |    3    |
-					-|---------|---------|---------|
-				*/
-				strSheetXml += '<sheetData>'
-
-				// A: Create header row first (every `name` row provided)
-				strSheetXml += `<row r="1" spans="1:${data.length}">`
-				for (let idx = 0; idx < data.length; idx++) {
-					strSheetXml += `<c r="${getExcelColName(idx + 1)}1" t="s"><v>${idx}</v></c>` // NOTE: add `t="s"` for label cols!
-				}
-				strSheetXml += '</row>'
-
-				// B: Add row for each X-Axis value (Y-Axis* value is optional)
-				data[0].values.forEach((val, idx) => {
-					// Leading col is reserved for the 'X-Axis' value, so hard-code it, then loop over col values
-					strSheetXml += `<row r="${idx + 2}" spans="1:${data.length}">`
-					strSheetXml += `<c r="A${idx + 2}"><v>${val}</v></c>`
-					// Add Y-Axis 1->N
-					for (let idy = 1; idy < data.length; idy++) {
-						strSheetXml += `<c r="${getExcelColName(idy + 1)}${idx + 2}"><v>${data[idy].values[idx] || data[idy].values[idx] === 0 ? data[idy].values[idx] : ''
-						}</v></c>`
-					}
-					strSheetXml += '</row>'
-				})
-			} else {
-				// strSheetXml += '<cols><col min="1" max="1" width="11" customWidth="1" /></cols>'
-				strSheetXml += '<sheetData>'
-
-				/* EX: INPUT: `data`
-					[
-						{ name:'Red', labels:['Jan..May-17'], values:[11,13,14,15,16] },
-						{ name:'Amb', labels:['Jan..May-17'], values:[22, 6, 7, 8, 9] },
-						{ name:'Grn', labels:['Jan..May-17'], values:[33,32,42,53,63] }
-					];
-				*/
-				/* EX: OUTPUT: lineChart Worksheet:
-					-|---A---|--B--|--C--|--D--|
-					1|       | Red | Amb | Grn |
-					2|Jan-17 |   11|   22|   33|
-					3|Feb-17 |   55|   43|   70|
-					4|Mar-17 |   56|  143|   99|
-					5|Apr-17 |   65|    3|  120|
-					6|May-17 |   75|   93|  170|
-					-|-------|-----|-----|-----|
-				*/
-
-				if (!IS_MULTI_CAT_AXES) {
-					// A: Create header row first
-					strSheetXml += `<row r="1" spans="1:${data.length + data[0].labels.length}">`
-					data[0].labels.forEach((_labelsGroup, idx) => {
-						strSheetXml += `<c r="${getExcelColName(idx + 1)}1" t="s"><v>0</v></c>`
-					})
-					for (let idx = 0; idx < data.length; idx++) {
-						strSheetXml += `<c r="${getExcelColName(idx + 1 + data[0].labels.length)}1" t="s"><v>${idx + 1}</v></c>` // NOTE: use `t="s"` for label cols!
-					}
-					strSheetXml += '</row>'
-
-					// B: Add data row(s) for each category
-					data[0].labels[0].forEach((_cat, idx) => {
-						strSheetXml += `<row r="${idx + 2}" spans="1:${data.length + data[0].labels.length}">`
-						// Leading cols are reserved for the label groups
-						for (let idx2 = data[0].labels.length - 1; idx2 >= 0; idx2--) {
-							strSheetXml += `<c r="${getExcelColName(data[0].labels.length - idx2)}${idx + 2}" t="s">`
-							strSheetXml += `<v>${data.length + idx + 1}</v>`
-							strSheetXml += '</c>'
-						}
-						for (let idy = 0; idy < data.length; idy++) {
-							strSheetXml += `<c r="${getExcelColName(data[0].labels.length + idy + 1)}${idx + 2}"><v>${data[idy].values[idx] || ''}</v></c>`
-						}
-						strSheetXml += '</row>'
-					})
-				} else {
-					// A: create header row
-					strSheetXml += `<row r="1" spans="1:${data.length + data[0].labels.length}">`
-					for (let idx = 0; idx < data[0].labels.length; idx++) {
-						strSheetXml += `<c r="${getExcelColName(idx + 1)}1" t="s"><v>0</v></c>`
-					}
-					for (let idx = data[0].labels.length - 1; idx < data.length + data[0].labels.length - 1; idx++) {
-						strSheetXml += `<c r="${getExcelColName(idx + data[0].labels.length)}1" t="s"><v>${idx}</v></c>` // NOTE: use `t="s"` for label cols!
-					}
-					strSheetXml += '</row>'
-
-					// FIXME: 20220524 (v3.11.0)
-					/**
-					 * @example INPUT
-					 * const LABELS = [
-					 *   ["Gear", "Berg", "Motr", "Swch", "Plug", "Cord", "Pump", "Leak", "Seal"],
-					 *   ["Mech", "", "", "Elec", "", "", "Hydr", "", ""],
-					 * ];
-					 * const arrDataRegions = [
-					 *   { name: "West", labels: LABELS, values: [11, 8, 3, 0, 11, 3, 0, 0, 0] },
-					 *   { name: "Ctrl", labels: LABELS, values: [0, 11, 6, 19, 12, 5, 0, 0, 0] },
-					 *   { name: "East", labels: LABELS, values: [0, 3, 2, 0, 0, 0, 4, 3, 1] },
-					 * ];
-					 */
-					/**
-					 * @example OUTPUT EXCEL SHEET
-					 * |/|---A--|---B--|---C--|---D--|---E--|
-					 * |1|      |      | West | Ctrl | East |
-					 * |2| Mech | Gear |  ##  |  ##  |  ##  |
-					 * |3|      | Brng |  ##  |  ##  |  ##  |
-					 * |4|      | Motr |  ##  |  ##  |  ##  |
-					 * |5| Elec | Swch |  ##  |  ##  |  ##  |
-					 * |6|      | Plug |  ##  |  ##  |  ##  |
-					 * |7|      | Cord |  ##  |  ##  |  ##  |
-					 * |8| Hydr | Pump |  ##  |  ##  |  ##  |
-					 * |9|      | Leak |  ##  |  ##  |  ##  |
-					 *|10|      | Seal |  ##  |  ##  |  ##  |
-					 */
-					/**
-					 * @example OUTPUT EXCEL SHEET XML
-					 * <row r="1" spans="1:5">
-					 *   <c r="A1" t="s"><v>0</v></c>
-					 *   <c r="B1" t="s"><v>0</v></c>
-					 *   <c r="C1" t="s"><v>1</v></c>
-					 *   <c r="D1" t="s"><v>2</v></c>
-					 *   <c r="E1" t="s"><v>3</v></c>
-					 * </row>
-					 * <row r="2" spans="1:5">
-					 *   <c r="A2" t="s"><v>4</v></c>
-					 *   <c r="B2" t="s"><v>7</v></c>
-					 *   <c r="C2"      ><v>###</v></c>
-					 * </row>
-					 * <row r="3" spans="1:5">
-					 *   <c r="A3" />
-					 *   <c r="B3" t="s"><v>8</v></c>
-					 *   <c r="C3"      ><v>###</v></c>
-					 * </row>
-					 */
-					/**
-					 * @example SHARED-STRINGS
-					 * 1=West, 2=Ctrl, 3=East, 4=Mech, 5=Elec, 6=Mydr, 7=Gear, 8=Brng, [...], 15=Seal
-					 */
-
-					// B: Add data row(s) for each category
-					/**
-					 * const LABELS = [
-					 *   ["Gear", "Berg", "Motr", "Swch", "Plug", "Cord", "Pump", "Leak", "Seal"],
-					 *   ["Mech",     "",     "", "Elec",     "",     "", "Hydr",     "",     ""],
-					 *   ["2010",     "",     "",     "",     "",     "",     "",     "",     ""],
-					 * ];
-					 */
-					const TOT_SER = data.length
-					const TOT_CAT = data[0].labels[0].length
-					const TOT_LVL = data[0].labels.length
-					// Iterate across labels/cats as these are the <row>'s
-					for (let idx = 0; idx < TOT_CAT; idx++) {
-						// A: start row
-						strSheetXml += `<row r="${idx + 2}" spans="1:${TOT_SER + TOT_LVL}">`
-
-						// WIP: FIXME:
-						// B: add a col for each label/cat
-						let totLabels = TOT_SER
-						const revLabelGroups = data[0].labels.slice().reverse()
-						revLabelGroups.forEach((labelsGroup, idy) => {
-							/**
-						     * const LABELS_REVERSED = [
-						     *   ["Mech",     "",     "", "Elec",     "",     "", "Hydr",     "",     ""],
-						     *   ["Gear", "Berg", "Motr", "Swch", "Plug", "Cord", "Pump", "Leak", "Seal"],
-						     * ];
-						     */
-							const colLabel = labelsGroup[idx]
-							if (colLabel) {
-								const totGrpLbls = idy === 0 ? 1 : revLabelGroups[idy - 1].filter(label => label && label !== '').length // get unique label so we can add to get proper shared-string #
-								totLabels += totGrpLbls
-								strSheetXml += `<c r="${getExcelColName(idx + 1 + idy)}${idx + 2}" t="s"><v>${totLabels}</v></c>`
-							}
-						})
-
-						// WIP: FIXME:
-						// C: add a col for each data value
-						for (let idy = 0; idy < TOT_SER; idy++) {
-							strSheetXml += `<c r="${getExcelColName(TOT_LVL + idy + 1)}${idx + 2}"><v>${data[idy].values[idx] || 0}</v></c>`
-						}
-
-						// D: Done
-						strSheetXml += '</row>'
-					}
-					// console.log(strSheetXml) // WIP: CHECK:
-					// console.log(`---CHECK ABOVE---------------------`)
-				}
-			}
-			strSheetXml += '</sheetData>'
-
-			/* FIXME: support multi-level
-            if (IS_MULTI_CAT_AXES) {
-				strSheetXml += '<mergeCells count="3">'
-				strSheetXml += ' <mergeCell ref="A2:A4"/>'
-				strSheetXml += ' <mergeCell ref="A10:A12"/>'
-				strSheetXml += ' <mergeCell ref="A5:A9"/>'
-				strSheetXml += '</mergeCells>'
-            }
-            */
-
-			strSheetXml += '<pageMargins left="0.7" right="0.7" top="0.75" bottom="0.75" header="0.3" footer="0.3"/>'
-			// Link the `table1.xml` file to define an actual Table in Excel
-			// NOTE: This only works with scatter charts - all others give a "cannot find linked file" error
-			// ....: Since we dont need the table anyway (chart data can be edited/range selected, etc.), just dont use this
-			// ....: Leaving this so nobody foolishly attempts to add this in the future
-			// strSheetXml += '<tableParts count="1"><tablePart r:id="rId1"/></tableParts>'
-			strSheetXml += '</worksheet>\n'
-			zipExcel.file('xl/worksheets/sheet1.xml', strSheetXml)
+			zipExcel.file(
+				'xl/sharedStrings.xml',
+				'<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+				`<sst xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" count="${strCount}" uniqueCount="${sharedStrings.length}">${sharedStrings.join('')}</sst>\n`
+			)
 		}
 
 		// C: Add XLSX to PPTX export
@@ -546,7 +270,8 @@ export async function createExcelWorksheet (chartObject: ISlideRelChart, zip: JS
  */
 export function makeXmlCharts (rel: ISlideRelChart): string {
 	let strXml = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
-	let usesSecondaryValAxis = false
+	const labelCols = getLabelCols(rel)
+	const axisCharts: [IChartMulti[], IChartMulti[]] = [[], []] // charts that use the primary axes, and the secondary ones
 
 	// STEP 1: Create chart
 	{
@@ -609,49 +334,48 @@ export function makeXmlCharts (rel: ISlideRelChart): string {
 		rel.opts._type.forEach(type => {
 			// TODO: FIXME: theres `options` on chart rels??
 			const options = { ...rel.opts, ...type.options }
-			// let options: IChartOptsLib = { type: type.type, }
-			const valAxisId = options.secondaryValAxis ? AXIS_ID_VALUE_SECONDARY : AXIS_ID_VALUE_PRIMARY
-			const catAxisId = options.secondaryCatAxis ? AXIS_ID_CATEGORY_SECONDARY : AXIS_ID_CATEGORY_PRIMARY
-			usesSecondaryValAxis = usesSecondaryValAxis || options.secondaryValAxis
-			strXml += makeChartType(type.type, type.data, options, valAxisId, catAxisId)
+			// NOTE: A secondary axis always comes with another one that it crosses (PowerPoint does not open the file otherwise)
+			const isSecondary = !!(options.secondaryValAxis || options.secondaryCatAxis)
+			if (type.type !== CHART_TYPE.PIE && type.type !== CHART_TYPE.DOUGHNUT) axisCharts[isSecondary ? 1 : 0].push({ ...type, options })
+			strXml += makeChartType(type.type, type.data, options, isSecondary ? AXIS_ID_VALUE_SECONDARY : AXIS_ID_VALUE_PRIMARY, isSecondary ? AXIS_ID_CATEGORY_SECONDARY : AXIS_ID_CATEGORY_PRIMARY, labelCols)
 		})
 	} else {
-		strXml += makeChartType(rel.opts._type, rel.data, rel.opts, AXIS_ID_VALUE_PRIMARY, AXIS_ID_CATEGORY_PRIMARY)
+		if (rel.opts._type !== CHART_TYPE.PIE && rel.opts._type !== CHART_TYPE.DOUGHNUT) axisCharts[0].push({ type: rel.opts._type, data: rel.data, options: rel.opts })
+		strXml += makeChartType(rel.opts._type, rel.data, rel.opts, AXIS_ID_VALUE_PRIMARY, AXIS_ID_CATEGORY_PRIMARY, labelCols)
 	}
 
 	// B: Axes -----------------------------------------------------------
-	if (rel.opts._type !== CHART_TYPE.PIE && rel.opts._type !== CHART_TYPE.DOUGHNUT) {
+	if (axisCharts[0].length > 0 || axisCharts[1].length > 0) {
 		// Param check
-		if (rel.opts.valAxes && rel.opts.valAxes.length > 1 && !usesSecondaryValAxis) {
+		if (rel.opts.valAxes?.length > 1 && axisCharts[1].length === 0) {
 			throw new Error('Secondary axis must be used by one of the multiple charts')
 		}
-
-		if (rel.opts.catAxes) {
-			if (!rel.opts.valAxes || rel.opts.valAxes.length !== rel.opts.catAxes.length) {
-				throw new Error('There must be the same number of value and category axes.')
-			}
-			strXml += makeCatAxis({ ...rel.opts, ...rel.opts.catAxes[0] }, AXIS_ID_CATEGORY_PRIMARY, AXIS_ID_VALUE_PRIMARY)
-		} else {
-			strXml += makeCatAxis(rel.opts, AXIS_ID_CATEGORY_PRIMARY, AXIS_ID_VALUE_PRIMARY)
+		if (rel.opts.catAxes && rel.opts.valAxes?.length !== rel.opts.catAxes.length) {
+			throw new Error('There must be the same number of value and category axes.')
 		}
 
-		if (rel.opts.valAxes) {
-			strXml += makeValAxis({ ...rel.opts, ...rel.opts.valAxes[0] }, AXIS_ID_VALUE_PRIMARY)
-			if (rel.opts.valAxes[1]) {
-				strXml += makeValAxis({ ...rel.opts, ...rel.opts.valAxes[1] }, AXIS_ID_VALUE_SECONDARY)
-			}
-		} else {
-			strXml += makeValAxis(rel.opts, AXIS_ID_VALUE_PRIMARY)
+		/** Options of the category (or X) axis. The kind of axis and its position depend on the charts that use it */
+		const getCatAxisOpts = (idx: number): IChartOptsLib => {
+			const charts = axisCharts[idx]
+			const type = charts.every(chart => isXYChart(chart.type)) ? charts[0].type : rel.opts._type
+			const barDir = charts.find(chart => chart.type === CHART_TYPE.BAR)?.options.barDir || rel.opts.barDir
+			// NOTE: Without options for it, the second one is hidden as it would be drawn over the first one
+			return { ...rel.opts, ...(idx === 1 && !rel.opts.catAxes?.[1] ? { catAxisHidden: true } : {}), ...rel.opts.catAxes?.[idx], _type: type, barDir }
+		}
+		const hasNumericCats = (idx: number): boolean => hasNumericLabels(axisCharts[idx].find(chart => !isXYChart(chart.type))?.data[0]?.labels, rel.opts)
 
-			// Add series axis for 3D bar
-			if (rel.opts._type === CHART_TYPE.BAR3D) {
-				strXml += makeSerAxis(rel.opts, AXIS_ID_SERIES_PRIMARY, AXIS_ID_VALUE_PRIMARY)
-			}
+		if (axisCharts[0].length > 0) {
+			strXml += makeCatAxis(getCatAxisOpts(0), AXIS_ID_CATEGORY_PRIMARY, AXIS_ID_VALUE_PRIMARY, hasNumericCats(0))
+			strXml += makeValAxis({ ...rel.opts, ...rel.opts.valAxes?.[0], barDir: getCatAxisOpts(0).barDir }, AXIS_ID_VALUE_PRIMARY)
+		}
+		if (axisCharts[1].length > 0) {
+			strXml += makeValAxis({ ...rel.opts, ...rel.opts.valAxes?.[1] }, AXIS_ID_VALUE_SECONDARY)
+			strXml += makeCatAxis(getCatAxisOpts(1), AXIS_ID_CATEGORY_SECONDARY, AXIS_ID_VALUE_SECONDARY, hasNumericCats(1))
 		}
 
-		// Combo Charts: Add secondary axes after all vals
-		if (rel.opts?.catAxes && rel.opts?.catAxes[1]) {
-			strXml += makeCatAxis({ ...rel.opts, ...rel.opts.catAxes[1] }, AXIS_ID_CATEGORY_SECONDARY, AXIS_ID_VALUE_SECONDARY)
+		// Add series axis for 3D bar
+		if (rel.opts._type === CHART_TYPE.BAR3D) {
+			strXml += makeSerAxis(rel.opts, AXIS_ID_SERIES_PRIMARY, AXIS_ID_VALUE_PRIMARY)
 		}
 	}
 
@@ -760,16 +484,17 @@ export function makeXmlCharts (rel: ISlideRelChart): string {
  * @param {IChartOptsLib} opts chart options
  * @param {string} valAxisId chart val axis id
  * @param {string} catAxisId chart cat axis id
+ * @param {number} labelCols number of columns used by the categories in the worksheet
  * @example 'bubble' returns <c:bubbleChart></c>
  * @example '<c:lineChart>'
  * @return {string} XML chart
  */
-function makeChartType (chartType: CHART_NAME, data: IOptsChartData[], opts: IChartOptsLib, valAxisId: string, catAxisId: string): string {
+function makeChartType (chartType: CHART_NAME, data: IOptsChartData[], opts: IChartOptsLib, valAxisId: string, catAxisId: string, labelCols: number): string {
 	// NOTE: "Chart Range" (as shown in "select Chart Area dialog") is calculated.
 	// ....: Ensure each X/Y Axis/Col has same row height (esp. applicable to XY Scatter where X can often be larger than Y's)
 	let colorIndex = -1 // Maintain the color index by region
-	let idxColLtr = 1
 	let optsChartData: IOptsChartData = null
+	let pieLabels: string[] = []
 	let strXml = ''
 
 	switch (chartType) {
@@ -780,8 +505,10 @@ function makeChartType (chartType: CHART_NAME, data: IOptsChartData[], opts: ICh
 		case CHART_TYPE.RADAR:
 			// 1: Start Chart
 			strXml += `<c:${chartType}Chart>`
-			if (chartType === CHART_TYPE.AREA && opts.barGrouping === 'stacked') {
-				strXml += '<c:grouping val="' + opts.barGrouping + '"/>'
+			if (chartType === CHART_TYPE.AREA) {
+				strXml += `<c:grouping val="${['stacked', 'percentStacked'].includes(opts.barGrouping) ? opts.barGrouping : 'standard'}"/>`
+			} else if (chartType === CHART_TYPE.LINE) {
+				strXml += '<c:grouping val="standard"/>'
 			}
 
 			if (chartType === CHART_TYPE.BAR || chartType === CHART_TYPE.BAR3D) {
@@ -834,12 +561,7 @@ function makeChartType (chartType: CHART_NAME, data: IOptsChartData[], opts: ICh
 				colorIndex++
 				strXml += '<c:ser>'
 				strXml += `  <c:idx val="${obj._dataIndex}"/><c:order val="${obj._dataIndex}"/>`
-				strXml += '  <c:tx>'
-				strXml += '    <c:strRef>'
-				strXml += '      <c:f>Sheet1!$' + getExcelColName(obj._dataIndex + obj.labels.length + 1) + '$1</c:f>'
-				strXml += '      <c:strCache><c:ptCount val="1"/><c:pt idx="0"><c:v>' + encodeXmlEntities(obj.name) + '</c:v></c:pt></c:strCache>'
-				strXml += '    </c:strRef>'
-				strXml += '  </c:tx>'
+				strXml += `  <c:tx>${createStrRef(`Sheet1!$${getExcelColName(obj._dataIndex + labelCols + 1)}$1`, [obj.name])}</c:tx>`
 
 				// Fill and Border
 				// TODO: CURRENT: Pull#727
@@ -847,58 +569,31 @@ function makeChartType (chartType: CHART_NAME, data: IOptsChartData[], opts: ICh
 				const seriesColor = opts.chartColors ? opts.chartColors[colorIndex % opts.chartColors.length] : null
 
 				strXml += '  <c:spPr>'
-				if (seriesColor === 'transparent') {
-					strXml += '<a:noFill/>'
-				} else if (opts.chartColorsOpacity) {
-					strXml += '<a:solidFill>' + createColorElement(seriesColor, `<a:alpha val="${Math.round(opts.chartColorsOpacity * 1000)}"/>`) + '</a:solidFill>'
-				} else {
-					strXml += '<a:solidFill>' + createColorElement(seriesColor) + '</a:solidFill>'
-				}
+				strXml += createSeriesFill(seriesColor, opts.chartColorsOpacity)
 
 				if (chartType === CHART_TYPE.LINE || chartType === CHART_TYPE.RADAR) {
 					if (opts.lineSize === 0) {
 						strXml += '<a:ln><a:noFill/></a:ln>'
 					} else {
-						strXml += `<a:ln w="${valToPts(opts.lineSize)}" cap="${createLineCap(opts.lineCap)}"><a:solidFill>${createColorElement(seriesColor)}</a:solidFill>`
+						strXml += `<a:ln w="${valToPts(opts.lineSize)}" cap="${createLineCap(opts.lineCap)}">${createSeriesFill(seriesColor)}`
 						strXml += '<a:prstDash val="' + (opts.lineDash || 'solid') + '"/><a:round/></a:ln>'
 					}
 				} else if (opts.dataBorder) {
 					strXml += `<a:ln w="${valToPts(opts.dataBorder.pt)}" cap="${createLineCap(opts.lineCap)}"><a:solidFill>${createColorElement(opts.dataBorder.color)}</a:solidFill><a:prstDash val="solid"/><a:round/></a:ln>`
 				}
 
-				strXml += createShadowElement(opts.shadow, DEF_SHAPE_SHADOW)
+				strXml += createChartShadow(opts.shadow)
 
 				strXml += '  </c:spPr>'
-				strXml += '  <c:invertIfNegative val="0"/>'
-
-				// Data Labels per series
-				// NOTE: [20190117] Adding these to RADAR chart causes unrecoverable corruption!
-				if (chartType !== CHART_TYPE.RADAR) {
-					strXml += '<c:dLbls>'
-					strXml += `<c:numFmt formatCode="${encodeXmlEntities(opts.dataLabelFormatCode) || 'General'}" sourceLinked="0"/>`
-					if (opts.dataLabelBkgrdColors) strXml += `<c:spPr><a:solidFill>${createColorElement(seriesColor)}</a:solidFill></c:spPr>`
-					strXml += '<c:txPr><a:bodyPr/><a:lstStyle/><a:p><a:pPr>'
-					strXml += `<a:defRPr b="${opts.dataLabelFontBold ? 1 : 0}" i="${opts.dataLabelFontItalic ? 1 : 0}" strike="noStrike" sz="${Math.round(
-						(opts.dataLabelFontSize || DEF_FONT_SIZE) * 100
-					)}" u="none">`
-					strXml += `<a:solidFill>${createColorElement(opts.dataLabelColor || DEF_FONT_COLOR)}</a:solidFill>`
-					strXml += `<a:latin typeface="${encodeXmlEntities(opts.dataLabelFontFace) || 'Arial'}"/>`
-					strXml += '</a:defRPr></a:pPr></a:p></c:txPr>'
-					if (opts.dataLabelPosition) strXml += `<c:dLblPos val="${opts.dataLabelPosition}"/>`
-					strXml += '<c:showLegendKey val="0"/>'
-					strXml += `<c:showVal val="${opts.showValue ? '1' : '0'}"/>`
-					strXml += `<c:showCatName val="0"/><c:showSerName val="${opts.showSerName ? '1' : '0'}"/><c:showPercent val="0"/><c:showBubbleSize val="0"/>`
-					strXml += `<c:showLeaderLines val="${opts.showLeaderLines ? '1' : '0'}"/>`
-					strXml += '</c:dLbls>'
-				}
+				if (chartType === CHART_TYPE.BAR || chartType === CHART_TYPE.BAR3D) strXml += '  <c:invertIfNegative val="0"/>'
 
 				// 'c:marker' tag: `lineDataSymbol`
 				if (chartType === CHART_TYPE.LINE || chartType === CHART_TYPE.RADAR) {
 					strXml += '<c:marker>'
 					strXml += '  <c:symbol val="' + opts.lineDataSymbol + '"/>'
-					if (opts.lineDataSymbolSize) strXml += `<c:size val="${opts.lineDataSymbolSize}"/>` // Defaults to "auto" otherwise (but this is usually too small, so there is a default)
+					if (opts.lineDataSymbolSize) strXml += `<c:size val="${clamp(opts.lineDataSymbolSize, 2, 72)}"/>` // Defaults to "auto" otherwise (but this is usually too small, so there is a default)
 					strXml += '  <c:spPr>'
-					strXml += `    <a:solidFill>${createColorElement(opts.chartColors[obj._dataIndex + 1 > opts.chartColors.length ? Math.floor(Math.random() * opts.chartColors.length) : obj._dataIndex])}</a:solidFill>`
+					strXml += `    <a:solidFill>${createColorElement(opts.chartColors[obj._dataIndex % opts.chartColors.length])}</a:solidFill>`
 					strXml += `    <a:ln w="${opts.lineDataSymbolLineSize}" cap="flat"><a:solidFill>${createColorElement(opts.lineDataSymbolLineColor || seriesColor)}</a:solidFill><a:prstDash val="solid"/><a:round/></a:ln>`
 					strXml += '    <a:effectLst/>'
 					strXml += '  </c:spPr>'
@@ -926,44 +621,43 @@ function makeChartType (chartType: CHART_NAME, data: IOptsChartData[], opts: ICh
 							strXml += '<a:ln><a:noFill/></a:ln>'
 						} else if (chartType === CHART_TYPE.BAR) {
 							strXml += '<a:solidFill>'
-							strXml += '  <a:srgbClr val="' + arrColors[index % arrColors.length] + '"/>'
+							strXml += createColorElement(arrColors[index % arrColors.length])
 							strXml += '</a:solidFill>'
 						} else {
 							strXml += '<a:ln>'
 							strXml += '  <a:solidFill>'
-							strXml += '   <a:srgbClr val="' + arrColors[index % arrColors.length] + '"/>'
+							strXml += createColorElement(arrColors[index % arrColors.length])
 							strXml += '  </a:solidFill>'
 							strXml += '</a:ln>'
 						}
-						strXml += createShadowElement(opts.shadow, DEF_SHAPE_SHADOW)
+						strXml += createChartShadow(opts.shadow)
 						strXml += '    </c:spPr>'
 						strXml += '  </c:dPt>'
 					})
 				}
 
+				// Data Labels per series
+				// NOTE: [20190117] Adding these to RADAR chart causes unrecoverable corruption!
+				if (chartType !== CHART_TYPE.RADAR) {
+					const bkgrd = opts.dataLabelBkgrdColors ? `<c:spPr>${createSeriesFill(seriesColor)}</c:spPr>` : ''
+					strXml += `<c:dLbls>${createDataLabelProps(chartType, opts, bkgrd)}<c:showLeaderLines val="${opts.showLeaderLines ? '1' : '0'}"/></c:dLbls>`
+				}
+
 				// 2: "Categories"
+				const labels = obj.labels || data[0].labels || [[]]
 				{
+					const count = Math.max(labels[0].length, obj.values.length)
 					strXml += '<c:cat>'
-					if (opts.catLabelFormatCode) {
-						// Use 'numRef' as catLabelFormatCode implies that we are expecting numbers here
-						strXml += '  <c:numRef>'
-						strXml += `    <c:f>Sheet1!$A$2:$A$${obj.labels[0].length + 1}</c:f>`
-						strXml += '    <c:numCache>'
-						strXml += '      <c:formatCode>' + (encodeXmlEntities(opts.catLabelFormatCode) || 'General') + '</c:formatCode>'
-						strXml += `      <c:ptCount val="${obj.labels[0].length}"/>`
-						obj.labels[0].forEach((label, idx) => (strXml += `<c:pt idx="${idx}"><c:v>${encodeXmlEntities(label)}</c:v></c:pt>`))
-						strXml += '    </c:numCache>'
-						strXml += '  </c:numRef>'
+					if (hasNumericLabels(labels, opts)) {
+						strXml += createNumRef(getColRange(1, labels[0].length), labels[0], opts.catLabelFormatCode)
+					} else if (labels.length === 1) {
+						strXml += createStrRef(getColRange(1, count), Array.from({ length: count }, (_item, idx) => labels[0][idx]))
 					} else {
 						strXml += '  <c:multiLvlStrRef>'
-						strXml += `    <c:f>Sheet1!$A$2:$${getExcelColName(obj.labels.length)}$${obj.labels[0].length + 1}</c:f>`
+						strXml += `    <c:f>Sheet1!$A$2:$${getExcelColName(labels.length)}$${labels[0].length + 1}</c:f>`
 						strXml += '    <c:multiLvlStrCache>'
-						strXml += `      <c:ptCount val="${obj.labels[0].length}"/>`
-						obj.labels.forEach(labelsGroup => {
-							strXml += '<c:lvl>'
-							labelsGroup.forEach((label, idx) => (strXml += `<c:pt idx="${idx}"><c:v>${encodeXmlEntities(label)}</c:v></c:pt>`))
-							strXml += '</c:lvl>'
-						})
+						strXml += `      <c:ptCount val="${labels[0].length}"/>`
+						labels.forEach(labelsGroup => (strXml += `<c:lvl>${createStrPoints(labelsGroup)}</c:lvl>`))
 						strXml += '    </c:multiLvlStrCache>'
 						strXml += '  </c:multiLvlStrRef>'
 					}
@@ -972,16 +666,10 @@ function makeChartType (chartType: CHART_NAME, data: IOptsChartData[], opts: ICh
 
 				// 3: "Values"
 				{
-					strXml += '<c:val>'
-					strXml += '  <c:numRef>'
-					strXml += `<c:f>Sheet1!$${getExcelColName(obj._dataIndex + obj.labels.length + 1)}$2:$${getExcelColName(obj._dataIndex + obj.labels.length + 1)}$${obj.labels[0].length + 1}</c:f>`
-					strXml += '    <c:numCache>'
-					strXml += '      <c:formatCode>' + (encodeXmlEntities(opts.valLabelFormatCode || opts.dataTableFormatCode) || 'General') + '</c:formatCode>'
-					strXml += `      <c:ptCount val="${obj.labels[0].length}"/>`
-					obj.values.forEach((value, idx) => (strXml += `<c:pt idx="${idx}"><c:v>${value || value === 0 ? value : ''}</c:v></c:pt>`))
-					strXml += '    </c:numCache>'
-					strXml += '  </c:numRef>'
-					strXml += '</c:val>'
+					// NOTE: Same number of points as the categories, as there can be fewer values (eg: only the first months are populated)
+					const count = Math.max(labels[0].length, obj.values.length)
+					const values = Array.from({ length: count }, (_item, idx) => obj.values[idx])
+					strXml += `<c:val>${createNumRef(getColRange(obj._dataIndex + labelCols + 1, count), values, opts.valLabelFormatCode || opts.dataTableFormatCode)}</c:val>`
 				}
 
 				// Option: `smooth`
@@ -992,37 +680,15 @@ function makeChartType (chartType: CHART_NAME, data: IOptsChartData[], opts: ICh
 			})
 
 			// 3: "Data Labels"
-			{
-				strXml += '  <c:dLbls>'
-				strXml += `    <c:numFmt formatCode="${encodeXmlEntities(opts.dataLabelFormatCode) || 'General'}" sourceLinked="0"/>`
-				strXml += '    <c:txPr>'
-				strXml += '      <a:bodyPr/>'
-				strXml += '      <a:lstStyle/>'
-				strXml += '      <a:p><a:pPr>'
-				strXml += `        <a:defRPr b="${opts.dataLabelFontBold ? 1 : 0}" i="${opts.dataLabelFontItalic ? 1 : 0}" strike="noStrike" sz="${Math.round((opts.dataLabelFontSize || DEF_FONT_SIZE) * 100)}" u="none">`
-				strXml += '          <a:solidFill>' + createColorElement(opts.dataLabelColor || DEF_FONT_COLOR) + '</a:solidFill>'
-				strXml += '          <a:latin typeface="' + (encodeXmlEntities(opts.dataLabelFontFace) || 'Arial') + '"/>'
-				strXml += '        </a:defRPr>'
-				strXml += '      </a:pPr></a:p>'
-				strXml += '    </c:txPr>'
-				if (opts.dataLabelPosition) strXml += ' <c:dLblPos val="' + opts.dataLabelPosition + '"/>'
-				strXml += '    <c:showLegendKey val="0"/>'
-				strXml += '    <c:showVal val="' + (opts.showValue ? '1' : '0') + '"/>'
-				strXml += '    <c:showCatName val="0"/>'
-				strXml += '    <c:showSerName val="' + (opts.showSerName ? '1' : '0') + '"/>'
-				strXml += '    <c:showPercent val="0"/>'
-				strXml += '    <c:showBubbleSize val="0"/>'
-				strXml += `    <c:showLeaderLines val="${opts.showLeaderLines ? '1' : '0'}"/>`
-				strXml += '  </c:dLbls>'
-			}
+			strXml += `  <c:dLbls>${createDataLabelProps(chartType, opts)}<c:showLeaderLines val="${opts.showLeaderLines ? '1' : '0'}"/></c:dLbls>`
 
 			// 4: Add more chart options (gapWidth, line Marker, etc.)
 			if (chartType === CHART_TYPE.BAR) {
-				strXml += `  <c:gapWidth val="${opts.barGapWidthPct}"/>`
-				strXml += `  <c:overlap val="${(opts.barGrouping || '').includes('tacked') ? 100 : opts.barOverlapPct ? opts.barOverlapPct : 0}"/>`
+				strXml += `  <c:gapWidth val="${clamp(opts.barGapWidthPct, 0, 500)}"/>`
+				strXml += `  <c:overlap val="${(opts.barGrouping || '').includes('tacked') ? 100 : clamp(opts.barOverlapPct, -100, 100)}"/>`
 			} else if (chartType === CHART_TYPE.BAR3D) {
-				strXml += `  <c:gapWidth val="${opts.barGapWidthPct}"/>`
-				strXml += `  <c:gapDepth val="${opts.barGapDepthPct}"/>`
+				strXml += `  <c:gapWidth val="${clamp(opts.barGapWidthPct, 0, 500)}"/>`
+				strXml += `  <c:gapDepth val="${clamp(opts.barGapDepthPct, 0, 500)}"/>`
 				strXml += '  <c:shape val="' + opts.bar3DShape + '"/>'
 			} else if (chartType === CHART_TYPE.LINE) {
 				strXml += '  <c:marker val="1"/>'
@@ -1056,37 +722,28 @@ function makeChartType (chartType: CHART_NAME, data: IOptsChartData[], opts: ICh
 			data.filter((_obj, idx) => idx > 0).forEach((obj, idx) => {
 				colorIndex++
 				strXml += '<c:ser>'
-				strXml += `  <c:idx val="${idx}"/>`
-				strXml += `  <c:order val="${idx}"/>`
-				strXml += '  <c:tx>'
-				strXml += '    <c:strRef>'
-				strXml += `      <c:f>Sheet1!$${getExcelColName(idx + 2)}$1</c:f>`
-				strXml += '      <c:strCache><c:ptCount val="1"/><c:pt idx="0"><c:v>' + encodeXmlEntities(obj.name) + '</c:v></c:pt></c:strCache>'
-				strXml += '    </c:strRef>'
-				strXml += '  </c:tx>'
+				const colIndex = obj._dataIndex + labelCols + 1
+				// NOTE: the first one has the X values: its number is free, so numbers are unique when there are several charts
+				strXml += `  <c:idx val="${obj._dataIndex - 1}"/>`
+				strXml += `  <c:order val="${obj._dataIndex - 1}"/>`
+				strXml += `  <c:tx>${createStrRef(`Sheet1!$${getExcelColName(colIndex)}$1`, [obj.name])}</c:tx>`
 
 				// 'c:spPr': Fill, Border, Line, LineStyle (dash, etc.), Shadow
 				strXml += '  <c:spPr>'
 				{
 					const tmpSerColor = opts.chartColors[colorIndex % opts.chartColors.length]
 
-					if (tmpSerColor === 'transparent') {
-						strXml += '<a:noFill/>'
-					} else if (opts.chartColorsOpacity) {
-						strXml += '<a:solidFill>' + createColorElement(tmpSerColor, '<a:alpha val="' + Math.round(opts.chartColorsOpacity * 1000).toString() + '"/>') + '</a:solidFill>'
-					} else {
-						strXml += '<a:solidFill>' + createColorElement(tmpSerColor) + '</a:solidFill>'
-					}
+					strXml += createSeriesFill(tmpSerColor, opts.chartColorsOpacity)
 
 					if (opts.lineSize === 0) {
 						strXml += '<a:ln><a:noFill/></a:ln>'
 					} else {
-						strXml += `<a:ln w="${valToPts(opts.lineSize)}" cap="${createLineCap(opts.lineCap)}"><a:solidFill>${createColorElement(tmpSerColor)}</a:solidFill>`
+						strXml += `<a:ln w="${valToPts(opts.lineSize)}" cap="${createLineCap(opts.lineCap)}">${createSeriesFill(tmpSerColor)}`
 						strXml += `<a:prstDash val="${opts.lineDash || 'solid'}"/><a:round/></a:ln>`
 					}
 
 					// Shadow
-					strXml += createShadowElement(opts.shadow, DEF_SHAPE_SHADOW)
+					strXml += createChartShadow(opts.shadow)
 				}
 				strXml += '  </c:spPr>'
 
@@ -1096,10 +753,10 @@ function makeChartType (chartType: CHART_NAME, data: IOptsChartData[], opts: ICh
 					strXml += '  <c:symbol val="' + opts.lineDataSymbol + '"/>'
 					if (opts.lineDataSymbolSize) {
 						// Defaults to "auto" otherwise (but this is usually too small, so there is a default)
-						strXml += `<c:size val="${opts.lineDataSymbolSize}"/>`
+						strXml += `<c:size val="${clamp(opts.lineDataSymbolSize, 2, 72)}"/>`
 					}
 					strXml += '<c:spPr>'
-					strXml += `<a:solidFill>${createColorElement(opts.chartColors[idx + 1 > opts.chartColors.length ? Math.floor(Math.random() * opts.chartColors.length) : idx])}</a:solidFill>`
+					strXml += `<a:solidFill>${createColorElement(opts.chartColors[idx % opts.chartColors.length])}</a:solidFill>`
 					strXml += `<a:ln w="${opts.lineDataSymbolLineSize}" cap="flat"><a:solidFill>${createColorElement(opts.lineDataSymbolLineColor || opts.chartColors[colorIndex % opts.chartColors.length])}</a:solidFill><a:prstDash val="solid"/><a:round/></a:ln>`
 					strXml += '<a:effectLst/>'
 					strXml += '</c:spPr>'
@@ -1109,7 +766,7 @@ function makeChartType (chartType: CHART_NAME, data: IOptsChartData[], opts: ICh
 				// Option: scatter data point labels
 				if (opts.showLabel) {
 					const chartUuid = getUuid('-xxxx-xxxx-xxxx-xxxxxxxxxxxx')
-					if (obj.labels[0] && (opts.dataLabelFormatScatter === 'custom' || opts.dataLabelFormatScatter === 'customXY')) {
+					if (obj.labels?.[0] && (opts.dataLabelFormatScatter === 'custom' || opts.dataLabelFormatScatter === 'customXY')) {
 						strXml += '<c:dLbls>'
 						obj.labels[0].forEach((label, idx) => {
 							if (opts.dataLabelFormatScatter === 'custom' || opts.dataLabelFormatScatter === 'customXY') {
@@ -1123,10 +780,10 @@ function makeChartType (chartType: CHART_NAME, data: IOptsChartData[], opts: ICh
 								strXml += '            <a:lstStyle/>'
 								strXml += '            <a:p>'
 								strXml += '                <a:pPr>'
-								strXml += '                    <a:defRPr/>'
+								strXml += createCustomLabelFont('a:defRPr', opts)
 								strXml += '                </a:pPr>'
 								strXml += '              <a:r>'
-								strXml += '                    <a:rPr lang="' + (encodeXmlEntities(opts.lang) || 'en-US') + '" dirty="0"/>'
+								strXml += createCustomLabelFont('a:rPr', opts)
 								strXml += '                    <a:t>' + encodeXmlEntities(label) + '</a:t>'
 								strXml += '              </a:r>'
 								// Apply XY values at end of custom label
@@ -1134,29 +791,29 @@ function makeChartType (chartType: CHART_NAME, data: IOptsChartData[], opts: ICh
 								// This allows for selective labelling where required
 								if (opts.dataLabelFormatScatter === 'customXY' && !/^ *$/.test(label)) {
 									strXml += '              <a:r>'
-									strXml += '                  <a:rPr lang="' + (encodeXmlEntities(opts.lang) || 'en-US') + '" baseline="0" dirty="0"/>'
+									strXml += createCustomLabelFont('a:rPr', opts)
 									strXml += '                  <a:t> (</a:t>'
 									strXml += '              </a:r>'
 									strXml += '              <a:fld id="{' + getUuid('xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx') + '}" type="XVALUE">'
-									strXml += '                  <a:rPr lang="' + (encodeXmlEntities(opts.lang) || 'en-US') + '" baseline="0"/>'
+									strXml += createCustomLabelFont('a:rPr', opts)
 									strXml += '                  <a:pPr>'
-									strXml += '                      <a:defRPr/>'
-									strXml += '                  </a:pPr>'
-									strXml += '                  <a:t>[' + encodeXmlEntities(obj.name) + '</a:t>'
-									strXml += '              </a:fld>'
-									strXml += '              <a:r>'
-									strXml += '                  <a:rPr lang="' + (encodeXmlEntities(opts.lang) || 'en-US') + '" baseline="0" dirty="0"/>'
-									strXml += '                  <a:t>, </a:t>'
-									strXml += '              </a:r>'
-									strXml += '              <a:fld id="{' + getUuid('xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx') + '}" type="YVALUE">'
-									strXml += '                  <a:rPr lang="' + (encodeXmlEntities(opts.lang) || 'en-US') + '" baseline="0"/>'
-									strXml += '                  <a:pPr>'
-									strXml += '                      <a:defRPr/>'
+									strXml += createCustomLabelFont('a:defRPr', opts)
 									strXml += '                  </a:pPr>'
 									strXml += '                  <a:t>[' + encodeXmlEntities(obj.name) + ']</a:t>'
 									strXml += '              </a:fld>'
 									strXml += '              <a:r>'
-									strXml += '                  <a:rPr lang="' + (encodeXmlEntities(opts.lang) || 'en-US') + '" baseline="0" dirty="0"/>'
+									strXml += createCustomLabelFont('a:rPr', opts)
+									strXml += '                  <a:t>, </a:t>'
+									strXml += '              </a:r>'
+									strXml += '              <a:fld id="{' + getUuid('xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx') + '}" type="YVALUE">'
+									strXml += createCustomLabelFont('a:rPr', opts)
+									strXml += '                  <a:pPr>'
+									strXml += createCustomLabelFont('a:defRPr', opts)
+									strXml += '                  </a:pPr>'
+									strXml += '                  <a:t>[' + encodeXmlEntities(obj.name) + ']</a:t>'
+									strXml += '              </a:fld>'
+									strXml += '              <a:r>'
+									strXml += createCustomLabelFont('a:rPr', opts)
 									strXml += '                  <a:t>)</a:t>'
 									strXml += '              </a:r>'
 									strXml += '              <a:endParaRPr lang="' + (encodeXmlEntities(opts.lang) || 'en-US') + '" dirty="0"/>'
@@ -1171,14 +828,13 @@ function makeChartType (chartType: CHART_NAME, data: IOptsChartData[], opts: ICh
 								strXml += '        </a:ln>'
 								strXml += '        <a:effectLst/>'
 								strXml += '    </c:spPr>'
-								if (opts.dataLabelPosition) strXml += ' <c:dLblPos val="' + opts.dataLabelPosition + '"/>'
+								strXml += createDataLabelPosition(chartType, opts)
 								strXml += '    <c:showLegendKey val="0"/>'
 								strXml += '    <c:showVal val="0"/>'
 								strXml += '    <c:showCatName val="0"/>'
 								strXml += '    <c:showSerName val="0"/>'
 								strXml += '    <c:showPercent val="0"/>'
 								strXml += '    <c:showBubbleSize val="0"/>'
-								strXml += '       <c:showLeaderLines val="1"/>'
 								strXml += '    <c:extLst>'
 								strXml += '      <c:ext uri="{CE6537A1-D6FC-4f65-9D91-7224C49458BB}" xmlns:c15="http://schemas.microsoft.com/office/drawing/2012/chart"/>'
 								strXml += '      <c:ext uri="{C3380CC4-5D6E-409C-BE32-E72D297353CC}" xmlns:c16="http://schemas.microsoft.com/office/drawing/2014/chart">'
@@ -1206,12 +862,12 @@ function makeChartType (chartType: CHART_NAME, data: IOptsChartData[], opts: ICh
 						strXml += '        <a:lstStyle/>'
 						strXml += '        <a:p>'
 						strXml += '            <a:pPr>'
-						strXml += '                <a:defRPr/>'
+						strXml += createCustomLabelFont('a:defRPr', opts)
 						strXml += '            </a:pPr>'
 						strXml += '            <a:endParaRPr lang="en-US"/>'
 						strXml += '        </a:p>'
 						strXml += '    </c:txPr>'
-						if (opts.dataLabelPosition) strXml += ' <c:dLblPos val="' + opts.dataLabelPosition + '"/>'
+						strXml += createDataLabelPosition(chartType, opts)
 						strXml += '    <c:showLegendKey val="0"/>'
 						strXml += ` <c:showVal val="${opts.showLabel ? '1' : '0'}"/>`
 						strXml += ` <c:showCatName val="${opts.showLabel ? '1' : '0'}"/>`
@@ -1227,62 +883,10 @@ function makeChartType (chartType: CHART_NAME, data: IOptsChartData[], opts: ICh
 					}
 				}
 
-				// Color bar chart bars various colors
-				// Allow users with a single data set to pass their own array of colors (check for this using != ours)
-				if (data.length === 1 && opts.chartColors !== BARCHART_COLORS) {
-					// Series Data Point colors
-					obj.values.forEach((value, index) => {
-						const arrColors = value < 0 ? opts.invertedColors || opts.chartColors || BARCHART_COLORS : opts.chartColors || []
-
-						strXml += '  <c:dPt>'
-						strXml += `    <c:idx val="${index}"/>`
-						strXml += '      <c:invertIfNegative val="0"/>'
-						strXml += '    <c:bubble3D val="0"/>'
-						strXml += '    <c:spPr>'
-						if (opts.lineSize === 0) {
-							strXml += '<a:ln><a:noFill/></a:ln>'
-						} else {
-							strXml += '<a:solidFill>'
-							strXml += ' <a:srgbClr val="' + arrColors[index % arrColors.length] + '"/>'
-							strXml += '</a:solidFill>'
-						}
-						strXml += createShadowElement(opts.shadow, DEF_SHAPE_SHADOW)
-						strXml += '    </c:spPr>'
-						strXml += '  </c:dPt>'
-					})
-				}
-
 				// 3: "Values": Scatter Chart has 2: `xVal` and `yVal`
-				{
-					// X-Axis is always the same
-					strXml += '<c:xVal>'
-					strXml += '  <c:numRef>'
-					strXml += `    <c:f>Sheet1!$A$2:$A$${data[0].values.length + 1}</c:f>`
-					strXml += '    <c:numCache>'
-					strXml += '      <c:formatCode>General</c:formatCode>'
-					strXml += `      <c:ptCount val="${data[0].values.length}"/>`
-					data[0].values.forEach((value, idx) => {
-						strXml += `<c:pt idx="${idx}"><c:v>${value || value === 0 ? value : ''}</c:v></c:pt>`
-					})
-					strXml += '    </c:numCache>'
-					strXml += '  </c:numRef>'
-					strXml += '</c:xVal>'
-
-					// Y-Axis vals are this object's `values`
-					strXml += '<c:yVal>'
-					strXml += '  <c:numRef>'
-					strXml += `    <c:f>Sheet1!$${getExcelColName(idx + 2)}$2:$${getExcelColName(idx + 2)}$${data[0].values.length + 1}</c:f>`
-					strXml += '    <c:numCache>'
-					strXml += '      <c:formatCode>General</c:formatCode>'
-					// NOTE: Use pt count and iterate over data[0] (X-Axis) as user can have more values than data (eg: timeline where only first few months are populated)
-					strXml += `      <c:ptCount val="${data[0].values.length}"/>`
-					data[0].values.forEach((_value, idx) => {
-						strXml += `<c:pt idx="${idx}"><c:v>${obj.values[idx] || obj.values[idx] === 0 ? obj.values[idx] : ''}</c:v></c:pt>`
-					})
-					strXml += '    </c:numCache>'
-					strXml += '  </c:numRef>'
-					strXml += '</c:yVal>'
-				}
+				// NOTE: Iterate over data[0] (X-Axis) as user can have more values than data (eg: timeline where only first few months are populated)
+				strXml += `<c:xVal>${createNumRef(getColRange(data[0]._dataIndex + labelCols + 1, data[0].values.length), data[0].values)}</c:xVal>`
+				strXml += `<c:yVal>${createNumRef(getColRange(colIndex, data[0].values.length), data[0].values.map((_value, idx) => obj.values[idx]))}</c:yVal>`
 
 				// Option: `smooth`
 				strXml += '<c:smooth val="' + (opts.lineSmooth ? '1' : '0') + '"/>'
@@ -1292,28 +896,7 @@ function makeChartType (chartType: CHART_NAME, data: IOptsChartData[], opts: ICh
 			})
 
 			// 3: Data Labels
-			{
-				strXml += '  <c:dLbls>'
-				strXml += `    <c:numFmt formatCode="${encodeXmlEntities(opts.dataLabelFormatCode) || 'General'}" sourceLinked="0"/>`
-				strXml += '    <c:txPr>'
-				strXml += '      <a:bodyPr/>'
-				strXml += '      <a:lstStyle/>'
-				strXml += '      <a:p><a:pPr>'
-				strXml += `        <a:defRPr b="${opts.dataLabelFontBold ? '1' : '0'}" i="${opts.dataLabelFontItalic ? '1' : '0'}" strike="noStrike" sz="${Math.round((opts.dataLabelFontSize || DEF_FONT_SIZE) * 100)}" u="none">`
-				strXml += '          <a:solidFill>' + createColorElement(opts.dataLabelColor || DEF_FONT_COLOR) + '</a:solidFill>'
-				strXml += '          <a:latin typeface="' + (encodeXmlEntities(opts.dataLabelFontFace) || 'Arial') + '"/>'
-				strXml += '        </a:defRPr>'
-				strXml += '      </a:pPr></a:p>'
-				strXml += '    </c:txPr>'
-				if (opts.dataLabelPosition) strXml += ' <c:dLblPos val="' + opts.dataLabelPosition + '"/>'
-				strXml += '    <c:showLegendKey val="0"/>'
-				strXml += '    <c:showVal val="' + (opts.showValue ? '1' : '0') + '"/>'
-				strXml += '    <c:showCatName val="0"/>'
-				strXml += '    <c:showSerName val="' + (opts.showSerName ? '1' : '0') + '"/>'
-				strXml += '    <c:showPercent val="0"/>'
-				strXml += '    <c:showBubbleSize val="0"/>'
-				strXml += '  </c:dLbls>'
-			}
+			strXml += `  <c:dLbls>${createDataLabelProps(chartType, opts)}</c:dLbls>`
 
 			// 4: Add axis Id (NOTE: order matters! - category comes first)
 			strXml += `<c:axId val="${catAxisId}"/><c:axId val="${valAxisId}"/>`
@@ -1347,12 +930,8 @@ function makeChartType (chartType: CHART_NAME, data: IOptsChartData[], opts: ICh
 				strXml += `  <c:order val="${idx}"/>`
 
 				// A: `<c:tx>`
-				strXml += '  <c:tx>'
-				strXml += '    <c:strRef>'
-				strXml += '      <c:f>Sheet1!$' + getExcelColName(idxColLtr + 1) + '$1</c:f>'
-				strXml += '      <c:strCache><c:ptCount val="1"/><c:pt idx="0"><c:v>' + encodeXmlEntities(obj.name) + '</c:v></c:pt></c:strCache>'
-				strXml += '    </c:strRef>'
-				strXml += '  </c:tx>'
+				const colIndex = idx * 2 + 2 // each series has 2 columns: values and sizes
+				strXml += `  <c:tx>${createStrRef(`Sheet1!$${getExcelColName(colIndex)}$1`, [obj.name])}</c:tx>`
 
 				// B: '<c:spPr>': Fill, Border, Line, LineStyle (dash, etc.), Shadow
 				{
@@ -1360,25 +939,19 @@ function makeChartType (chartType: CHART_NAME, data: IOptsChartData[], opts: ICh
 
 					const tmpSerColor = opts.chartColors[colorIndex % opts.chartColors.length]
 
-					if (tmpSerColor === 'transparent') {
-						strXml += '<a:noFill/>'
-					} else if (opts.chartColorsOpacity) {
-						strXml += `<a:solidFill>${createColorElement(tmpSerColor, '<a:alpha val="' + Math.round(opts.chartColorsOpacity * 1000).toString() + '"/>')}</a:solidFill>`
-					} else {
-						strXml += '<a:solidFill>' + createColorElement(tmpSerColor) + '</a:solidFill>'
-					}
+					strXml += createSeriesFill(tmpSerColor, opts.chartColorsOpacity)
 
 					if (opts.lineSize === 0) {
 						strXml += '<a:ln><a:noFill/></a:ln>'
 					} else if (opts.dataBorder) {
 						strXml += `<a:ln w="${valToPts(opts.dataBorder.pt)}" cap="flat"><a:solidFill>${createColorElement(opts.dataBorder.color)}</a:solidFill><a:prstDash val="solid"/><a:round/></a:ln>`
 					} else {
-						strXml += `<a:ln w="${valToPts(opts.lineSize)}" cap="flat"><a:solidFill>${createColorElement(tmpSerColor)}</a:solidFill>`
+						strXml += `<a:ln w="${valToPts(opts.lineSize)}" cap="flat">${createSeriesFill(tmpSerColor)}`
 						strXml += `<a:prstDash val="${opts.lineDash || 'solid'}"/><a:round/></a:ln>`
 					}
 
 					// Shadow
-					strXml += createShadowElement(opts.shadow, DEF_SHAPE_SHADOW)
+					strXml += createChartShadow(opts.shadow)
 
 					strXml += '</c:spPr>'
 				}
@@ -1386,74 +959,21 @@ function makeChartType (chartType: CHART_NAME, data: IOptsChartData[], opts: ICh
 				// C: '<c:dLbls>' "Data Labels"
 				// Let it be defaulted for now
 
-				// D: '<c:xVal>'/'<c:yVal>' "Values": Scatter Chart has 2: `xVal` and `yVal`
-				{
-					// X-Axis is always the same
-					strXml += '<c:xVal>'
-					strXml += '  <c:numRef>'
-					strXml += `    <c:f>Sheet1!$A$2:$A$${data[0].values.length + 1}</c:f>`
-					strXml += '    <c:numCache>'
-					strXml += '      <c:formatCode>General</c:formatCode>'
-					strXml += `      <c:ptCount val="${data[0].values.length}"/>`
-					data[0].values.forEach((value, idx) => {
-						strXml += `<c:pt idx="${idx}"><c:v>${value || value === 0 ? value : ''}</c:v></c:pt>`
-					})
-					strXml += '    </c:numCache>'
-					strXml += '  </c:numRef>'
-					strXml += '</c:xVal>'
-
-					// Y-Axis vals are this object's `values`
-					strXml += '<c:yVal>'
-					strXml += '  <c:numRef>'
-					strXml += `<c:f>Sheet1!$${getExcelColName(idxColLtr + 1)}$2:$${getExcelColName(idxColLtr + 1)}$${data[0].values.length + 1}</c:f>`
-					idxColLtr++
-					strXml += '    <c:numCache>'
-					strXml += '      <c:formatCode>General</c:formatCode>'
-					// NOTE: Use pt count and iterate over data[0] (X-Axis) as user can have more values than data (eg: timeline where only first few months are populated)
-					strXml += `      <c:ptCount val="${data[0].values.length}"/>`
-					data[0].values.forEach((_value, idx) => {
-						strXml += `<c:pt idx="${idx}"><c:v>${obj.values[idx] || obj.values[idx] === 0 ? obj.values[idx] : ''}</c:v></c:pt>`
-					})
-					strXml += '    </c:numCache>'
-					strXml += '  </c:numRef>'
-					strXml += '</c:yVal>'
-				}
-
-				// E: '<c:bubbleSize>'
-				strXml += '  <c:bubbleSize>'
-				strXml += '    <c:numRef>'
-				strXml += `<c:f>Sheet1!$${getExcelColName(idxColLtr + 1)}$2:$${getExcelColName(idxColLtr + 1)}$${obj.sizes.length + 1}</c:f>`
-				idxColLtr++
-				strXml += '      <c:numCache>'
-				strXml += '        <c:formatCode>General</c:formatCode>'
-				strXml += `           <c:ptCount val="${obj.sizes.length}"/>`
-				obj.sizes.forEach((value, idx) => {
-					strXml += `<c:pt idx="${idx}"><c:v>${value || ''}</c:v></c:pt>`
-				})
-				strXml += '      </c:numCache>'
-				strXml += '    </c:numRef>'
-				strXml += '  </c:bubbleSize>'
+				// D: '<c:xVal>'/'<c:yVal>' "Values" and '<c:bubbleSize>'
+				// NOTE: Iterate over data[0] (X-Axis) as user can have more values than data (eg: timeline where only first few months are populated)
+				strXml += `<c:xVal>${createNumRef(getColRange(1, data[0].values.length), data[0].values)}</c:xVal>`
+				strXml += `<c:yVal>${createNumRef(getColRange(colIndex, data[0].values.length), data[0].values.map((_value, idx) => obj.values[idx]))}</c:yVal>`
+				strXml += `<c:bubbleSize>${createNumRef(getColRange(colIndex + 1, data[0].values.length), data[0].values.map((_value, idx) => obj.sizes?.[idx]))}</c:bubbleSize>`
 				strXml += '  <c:bubble3D val="' + (chartType === CHART_TYPE.BUBBLE3D ? '1' : '0') + '"/>'
 
-				// F: Close "SERIES"
+				// E: Close "SERIES"
 				strXml += '</c:ser>'
 			})
 
 			// 3: Data Labels
 			{
 				strXml += '<c:dLbls>'
-				strXml += `<c:numFmt formatCode="${encodeXmlEntities(opts.dataLabelFormatCode) || 'General'}" sourceLinked="0"/>`
-				strXml += '<c:txPr><a:bodyPr/><a:lstStyle/><a:p><a:pPr>'
-				strXml += `<a:defRPr b="${opts.dataLabelFontBold ? 1 : 0}" i="${opts.dataLabelFontItalic ? 1 : 0}" strike="noStrike" sz="${Math.round(
-					Math.round(opts.dataLabelFontSize || DEF_FONT_SIZE) * 100
-				)}" u="none">`
-				strXml += `<a:solidFill>${createColorElement(opts.dataLabelColor || DEF_FONT_COLOR)}</a:solidFill>`
-				strXml += `<a:latin typeface="${encodeXmlEntities(opts.dataLabelFontFace) || 'Arial'}"/>`
-				strXml += '</a:defRPr></a:pPr></a:p></c:txPr>'
-				if (opts.dataLabelPosition) strXml += `<c:dLblPos val="${opts.dataLabelPosition}"/>`
-				strXml += '<c:showLegendKey val="0"/>'
-				strXml += `<c:showVal val="${opts.showValue ? '1' : '0'}"/>`
-				strXml += `<c:showCatName val="0"/><c:showSerName val="${opts.showSerName ? '1' : '0'}"/><c:showPercent val="0"/><c:showBubbleSize val="0"/>`
+				strXml += createDataLabelProps(chartType, opts)
 				strXml += '<c:extLst>'
 				strXml += '  <c:ext uri="{CE6537A1-D6FC-4f65-9D91-7224C49458BB}" xmlns:c15="http://schemas.microsoft.com/office/drawing/2012/chart">'
 				strXml += '    <c15:showLeaderLines val="' + (opts.showLeaderLines ? '1' : '0') + '"/>'
@@ -1480,6 +1000,7 @@ function makeChartType (chartType: CHART_NAME, data: IOptsChartData[], opts: ICh
 		case CHART_TYPE.PIE:
 			// Use the same let name so code blocks from barChart are interchangeable
 			optsChartData = data[0]
+			pieLabels = Array.from({ length: Math.max(optsChartData.labels?.[0].length || 0, optsChartData.values.length) }, (_item, idx) => optsChartData.labels?.[0][idx])
 
 			/* EX:
 				data: [
@@ -1495,124 +1016,62 @@ function makeChartType (chartType: CHART_NAME, data: IOptsChartData[], opts: ICh
 			strXml += '<c:' + chartType + 'Chart>'
 			strXml += '  <c:varyColors val="1"/>'
 			strXml += '<c:ser>'
-			strXml += '  <c:idx val="0"/>'
-			strXml += '  <c:order val="0"/>'
-			strXml += '  <c:tx>'
-			strXml += '    <c:strRef>'
-			strXml += '      <c:f>Sheet1!$B$1</c:f>'
-			strXml += '      <c:strCache>'
-			strXml += '        <c:ptCount val="1"/>'
-			strXml += '        <c:pt idx="0"><c:v>' + encodeXmlEntities(optsChartData.name) + '</c:v></c:pt>'
-			strXml += '      </c:strCache>'
-			strXml += '    </c:strRef>'
-			strXml += '  </c:tx>'
+			strXml += `  <c:idx val="${optsChartData._dataIndex}"/>`
+			strXml += `  <c:order val="${optsChartData._dataIndex}"/>`
+			strXml += `  <c:tx>${createStrRef(`Sheet1!$${getExcelColName(optsChartData._dataIndex + labelCols + 1)}$1`, [optsChartData.name])}</c:tx>`
 			strXml += '  <c:spPr>'
 			strXml += '    <a:solidFill><a:schemeClr val="accent1"/></a:solidFill>'
 			strXml += '    <a:ln w="9525" cap="flat"><a:solidFill><a:srgbClr val="F9F9F9"/></a:solidFill><a:prstDash val="solid"/><a:round/></a:ln>'
 			if (opts.dataNoEffects) {
 				strXml += '<a:effectLst/>'
 			} else {
-				strXml += createShadowElement(opts.shadow, DEF_SHAPE_SHADOW)
+				strXml += createChartShadow(opts.shadow)
 			}
 			strXml += '  </c:spPr>'
 			// strXml += '<c:explosion val="0"/>'
 
 			// 2: "Data Point" block for every data row
-			optsChartData.labels[0].forEach((_label, idx) => {
+			pieLabels.forEach((_label, idx) => {
 				strXml += '<c:dPt>'
 				strXml += ` <c:idx val="${idx}"/>`
 				strXml += ' <c:bubble3D val="0"/>'
 				strXml += ' <c:spPr>'
 				strXml += `<a:solidFill>${createColorElement(
-					opts.chartColors[idx + 1 > opts.chartColors.length ? Math.floor(Math.random() * opts.chartColors.length) : idx]
+					opts.chartColors[idx % opts.chartColors.length]
 				)}</a:solidFill>`
 				if (opts.dataBorder) {
 					strXml += `<a:ln w="${valToPts(opts.dataBorder.pt)}" cap="flat"><a:solidFill>${createColorElement(
 						opts.dataBorder.color
 					)}</a:solidFill><a:prstDash val="solid"/><a:round/></a:ln>`
 				}
-				strXml += createShadowElement(opts.shadow, DEF_SHAPE_SHADOW)
+				strXml += createChartShadow(opts.shadow)
 				strXml += '  </c:spPr>'
 				strXml += '</c:dPt>'
 			})
 
 			// 3: "Data Label" block for every data Label
 			strXml += '<c:dLbls>'
-			optsChartData.labels[0].forEach((_label, idx) => {
+			pieLabels.forEach((_label, idx) => {
 				strXml += '<c:dLbl>'
 				strXml += ` <c:idx val="${idx}"/>`
-				strXml += `  <c:numFmt formatCode="${encodeXmlEntities(opts.dataLabelFormatCode) || 'General'}" sourceLinked="0"/>`
-				strXml += '  <c:spPr/><c:txPr>'
-				strXml += '   <a:bodyPr/><a:lstStyle/>'
-				strXml += '   <a:p><a:pPr>'
-				strXml += `   <a:defRPr sz="${Math.round((opts.dataLabelFontSize || DEF_FONT_SIZE) * 100)}" b="${opts.dataLabelFontBold ? 1 : 0}" i="${opts.dataLabelFontItalic ? 1 : 0
-				}" u="none" strike="noStrike">`
-				strXml += '    <a:solidFill>' + createColorElement(opts.dataLabelColor || DEF_FONT_COLOR) + '</a:solidFill>'
-				strXml += `    <a:latin typeface="${encodeXmlEntities(opts.dataLabelFontFace) || 'Arial'}"/>`
-				strXml += '   </a:defRPr>'
-				strXml += '      </a:pPr></a:p>'
-				strXml += '    </c:txPr>'
-				if (chartType === CHART_TYPE.PIE && opts.dataLabelPosition) strXml += `<c:dLblPos val="${opts.dataLabelPosition}"/>`
-				strXml += '    <c:showLegendKey val="0"/>'
-				strXml += '    <c:showVal val="' + (opts.showValue ? '1' : '0') + '"/>'
-				strXml += '    <c:showCatName val="' + (opts.showLabel ? '1' : '0') + '"/>'
-				strXml += '    <c:showSerName val="' + (opts.showSerName ? '1' : '0') + '"/>'
-				strXml += '    <c:showPercent val="' + (opts.showPercent ? '1' : '0') + '"/>'
-				strXml += '    <c:showBubbleSize val="0"/>'
+				strXml += createDataLabelProps(chartType, opts, '<c:spPr/>')
 				strXml += '  </c:dLbl>'
 			})
-			strXml += ` <c:numFmt formatCode="${encodeXmlEntities(opts.dataLabelFormatCode) || 'General'}" sourceLinked="0"/>`
-			strXml += '    <c:txPr>'
-			strXml += '      <a:bodyPr/>'
-			strXml += '      <a:lstStyle/>'
-			strXml += '      <a:p>'
-			strXml += '        <a:pPr>'
-			strXml += `          <a:defRPr sz="1800" b="${opts.dataLabelFontBold ? '1' : '0'}" i="${opts.dataLabelFontItalic ? '1' : '0'}" u="none" strike="noStrike">`
-			strXml += '            <a:solidFill><a:srgbClr val="000000"/></a:solidFill><a:latin typeface="Arial"/>'
-			strXml += '          </a:defRPr>'
-			strXml += '        </a:pPr>'
-			strXml += '      </a:p>'
-			strXml += '    </c:txPr>'
-			strXml += chartType === CHART_TYPE.PIE ? '<c:dLblPos val="ctr"/>' : ''
-			strXml += '    <c:showLegendKey val="0"/>'
-			strXml += '    <c:showVal val="0"/>'
-			strXml += '    <c:showCatName val="1"/>'
-			strXml += '    <c:showSerName val="0"/>'
-			strXml += '    <c:showPercent val="1"/>'
-			strXml += '    <c:showBubbleSize val="0"/>'
+			// NOTE: only used for slices that are added later in PowerPoint, as each one has its own labels above
+			strXml += createDataLabelProps(chartType, { ...opts, dataLabelPosition: 'ctr', showValue: false, showLabel: true, showSerName: false, showPercent: true })
 			strXml += ` <c:showLeaderLines val="${opts.showLeaderLines ? '1' : '0'}"/>`
 			strXml += '</c:dLbls>'
 
 			// 2: "Categories"
-			strXml += '<c:cat>'
-			strXml += '  <c:strRef>'
-			strXml += `    <c:f>Sheet1!$A$2:$A$${optsChartData.labels[0].length + 1}</c:f>`
-			strXml += '    <c:strCache>'
-			strXml += `         <c:ptCount val="${optsChartData.labels[0].length}"/>`
-			optsChartData.labels[0].forEach((label, idx) => {
-				strXml += `<c:pt idx="${idx}"><c:v>${encodeXmlEntities(label)}</c:v></c:pt>`
-			})
-			strXml += '    </c:strCache>'
-			strXml += '  </c:strRef>'
-			strXml += '</c:cat>'
+			strXml += `<c:cat>${createStrRef(getColRange(1, pieLabels.length), pieLabels)}</c:cat>`
 
 			// 3: Create vals
-			strXml += '  <c:val>'
-			strXml += '    <c:numRef>'
-			strXml += `      <c:f>Sheet1!$B$2:$B$${optsChartData.labels[0].length + 1}</c:f>`
-			strXml += '      <c:numCache>'
-			strXml += `           <c:ptCount val="${optsChartData.labels[0].length}"/>`
-			optsChartData.values.forEach((value, idx) => {
-				strXml += `<c:pt idx="${idx}"><c:v>${value || value === 0 ? value : ''}</c:v></c:pt>`
-			})
-			strXml += '      </c:numCache>'
-			strXml += '    </c:numRef>'
-			strXml += '  </c:val>'
+			strXml += `<c:val>${createNumRef(getColRange(optsChartData._dataIndex + labelCols + 1, pieLabels.length), pieLabels.map((_label, idx) => optsChartData.values[idx]))}</c:val>`
 
 			// 4: Close "SERIES"
 			strXml += '  </c:ser>'
-			strXml += `  <c:firstSliceAng val="${opts.firstSliceAng ? Math.round(opts.firstSliceAng) : 0}"/>`
-			if (chartType === CHART_TYPE.DOUGHNUT) strXml += `<c:holeSize val="${typeof opts.holeSize === 'number' ? opts.holeSize : '50'}"/>`
+			strXml += `  <c:firstSliceAng val="${clamp(opts.firstSliceAng % 360, 0, 360)}"/>`
+			if (chartType === CHART_TYPE.DOUGHNUT) strXml += `<c:holeSize val="${typeof opts.holeSize === 'number' ? clamp(opts.holeSize, 10, 90) : '50'}"/>`
 			strXml += '</c:' + chartType + 'Chart>'
 
 			// Done with Doughnut/Pie
@@ -1630,17 +1089,19 @@ function makeChartType (chartType: CHART_NAME, data: IOptsChartData[], opts: ICh
  * @param {IChartOptsLib} opts - chart options
  * @param {string} axisId - value
  * @param {string} valAxisId - value
+ * @param {boolean} isDateAxis - whether the categories are numbers (dates)
  * @return {string} XML
  */
-function makeCatAxis (opts: IChartOptsLib, axisId: string, valAxisId: string): string {
+function makeCatAxis (opts: IChartOptsLib, axisId: string, valAxisId: string, isDateAxis: boolean): string {
+	const isXY = isXYChart(opts._type as CHART_NAME)
 	let strXml = ''
 
 	// Build cat axis tag
 	// NOTE: Scatter and Bubble chart need two Val axises as they display numbers on x axis
-	if (opts._type === CHART_TYPE.SCATTER || opts._type === CHART_TYPE.BUBBLE || opts._type === CHART_TYPE.BUBBLE3D) {
+	if (isXY) {
 		strXml += '<c:valAx>'
 	} else {
-		strXml += '<c:' + (opts.catLabelFormatCode ? 'dateAx' : 'catAx') + '>'
+		strXml += '<c:' + (isDateAxis ? 'dateAx' : 'catAx') + '>'
 	}
 	strXml += '  <c:axId val="' + axisId + '"/>'
 	strXml += '  <c:scaling>'
@@ -1662,8 +1123,8 @@ function makeCatAxis (opts: IChartOptsLib, axisId: string, valAxisId: string): s
 		})
 	}
 	// NOTE: Adding Val Axis Formatting if scatter or bubble charts
-	if (opts._type === CHART_TYPE.SCATTER || opts._type === CHART_TYPE.BUBBLE || opts._type === CHART_TYPE.BUBBLE3D) {
-		strXml += '  <c:numFmt formatCode="' + (opts.valAxisLabelFormatCode ? encodeXmlEntities(opts.valAxisLabelFormatCode) : 'General') + '" sourceLinked="1"/>'
+	if (isXY) {
+		strXml += '  <c:numFmt formatCode="' + (encodeXmlEntities(opts.catLabelFormatCode || opts.valAxisLabelFormatCode) || 'General') + '" sourceLinked="0"/>'
 	} else {
 		strXml += '  <c:numFmt formatCode="' + (encodeXmlEntities(opts.catLabelFormatCode) || 'General') + '" sourceLinked="1"/>'
 	}
@@ -1702,37 +1163,44 @@ function makeCatAxis (opts: IChartOptsLib, axisId: string, valAxisId: string): s
 	strXml += '  </a:p>'
 	strXml += ' </c:txPr>'
 	strXml += ' <c:crossAx val="' + valAxisId + '"/>'
-	strXml += ` <c:${typeof opts.valAxisCrossesAt === 'number' ? 'crossesAt' : 'crosses'} val="${opts.valAxisCrossesAt || 'autoZero'}"/>`
-	strXml += ' <c:auto val="1"/>'
-	strXml += ' <c:lblAlgn val="ctr"/>'
-	strXml += ` <c:noMultiLvlLbl val="${opts.catAxisMultiLevelLabels ? 0 : 1}"/>`
-	if (opts.catAxisLabelFrequency) strXml += ' <c:tickLblSkip val="' + opts.catAxisLabelFrequency + '"/>'
-
-	// Issue#149: PPT will auto-adjust these as needed after calcing the date bounds, so we only include them when specified by user
-	// Allow major and minor units to be set for double value axis charts
-	if (opts.catLabelFormatCode || opts._type === CHART_TYPE.SCATTER || opts._type === CHART_TYPE.BUBBLE || opts._type === CHART_TYPE.BUBBLE3D) {
-		if (opts.catLabelFormatCode) {
-			['catAxisBaseTimeUnit', 'catAxisMajorTimeUnit', 'catAxisMinorTimeUnit'].forEach(opt => {
-				// Validate input as poorly chosen/garbage options will cause chart corruption and it wont render at all!
-				if (opts[opt] && (typeof opts[opt] !== 'string' || !['days', 'months', 'years'].includes(opts[opt].toLowerCase()))) {
-					console.warn(`"${opt}" must be one of: 'days','months','years' !`)
-					opts[opt] = null
-				}
-			})
-			if (opts.catAxisBaseTimeUnit) strXml += '<c:baseTimeUnit val="' + opts.catAxisBaseTimeUnit.toLowerCase() + '"/>'
-			if (opts.catAxisMajorTimeUnit) strXml += '<c:majorTimeUnit val="' + opts.catAxisMajorTimeUnit.toLowerCase() + '"/>'
-			if (opts.catAxisMinorTimeUnit) strXml += '<c:minorTimeUnit val="' + opts.catAxisMinorTimeUnit.toLowerCase() + '"/>'
-		}
+	strXml += ` <c:${typeof opts.valAxisCrossesAt === 'number' ? 'crossesAt' : 'crosses'} val="${opts.valAxisCrossesAt ?? 'autoZero'}"/>`
+	// NOTE: each kind of axis has its own properties, in this order
+	if (isXY) {
+		strXml += ' <c:crossBetween val="midCat"/>'
+		// Allow major and minor units to be set for double value axis charts
 		if (opts.catAxisMajorUnit) strXml += `<c:majorUnit val="${opts.catAxisMajorUnit}"/>`
 		if (opts.catAxisMinorUnit) strXml += `<c:minorUnit val="${opts.catAxisMinorUnit}"/>`
+	} else if (isDateAxis) {
+		// Validate input as poorly chosen/garbage options will cause chart corruption and it wont render at all!
+		const getTimeUnit = (name: 'catAxisBaseTimeUnit' | 'catAxisMajorTimeUnit' | 'catAxisMinorTimeUnit'): string => {
+			const unit = opts[name]
+			if (!unit) return ''
+			if (typeof unit === 'string' && ['days', 'months', 'years'].includes(unit.toLowerCase())) return unit.toLowerCase()
+			console.warn(`"${name}" must be one of: 'days','months','years' !`)
+			return ''
+		}
+		const [baseUnit, majorUnit, minorUnit] = [getTimeUnit('catAxisBaseTimeUnit'), getTimeUnit('catAxisMajorTimeUnit'), getTimeUnit('catAxisMinorTimeUnit')]
+
+		// Issue#149: PPT will auto-adjust these as needed after calcing the date bounds, so we only include them when specified by user
+		strXml += ' <c:auto val="1"/>'
+		if (baseUnit) strXml += `<c:baseTimeUnit val="${baseUnit}"/>`
+		if (opts.catAxisMajorUnit) strXml += `<c:majorUnit val="${opts.catAxisMajorUnit}"/>`
+		if (majorUnit) strXml += `<c:majorTimeUnit val="${majorUnit}"/>`
+		if (opts.catAxisMinorUnit) strXml += `<c:minorUnit val="${opts.catAxisMinorUnit}"/>`
+		if (minorUnit) strXml += `<c:minorTimeUnit val="${minorUnit}"/>`
+	} else {
+		strXml += ' <c:auto val="1"/>'
+		strXml += ' <c:lblAlgn val="ctr"/>'
+		if (opts.catAxisLabelFrequency) strXml += ' <c:tickLblSkip val="' + opts.catAxisLabelFrequency + '"/>'
+		strXml += ` <c:noMultiLvlLbl val="${opts.catAxisMultiLevelLabels ? 0 : 1}"/>`
 	}
 
 	// Close cat axis tag
 	// NOTE: Added closing tag of val or cat axis based on chart type
-	if (opts._type === CHART_TYPE.SCATTER || opts._type === CHART_TYPE.BUBBLE || opts._type === CHART_TYPE.BUBBLE3D) {
+	if (isXY) {
 		strXml += '</c:valAx>'
 	} else {
-		strXml += '</c:' + (opts.catLabelFormatCode ? 'dateAx' : 'catAx') + '>'
+		strXml += '</c:' + (isDateAxis ? 'dateAx' : 'catAx') + '>'
 	}
 
 	return strXml
@@ -1753,7 +1221,7 @@ function makeValAxis (opts: IChartOptsLib, valAxisId: string): string {
 	strXml += '<c:valAx>'
 	strXml += '  <c:axId val="' + valAxisId + '"/>'
 	strXml += '  <c:scaling>'
-	if (opts.valAxisLogScaleBase) strXml += `<c:logBase val="${opts.valAxisLogScaleBase}"/>`
+	if (opts.valAxisLogScaleBase) strXml += `<c:logBase val="${Math.min(Math.max(Number(opts.valAxisLogScaleBase) || 10, 2), 1000)}"/>`
 	strXml += '<c:orientation val="' + (opts.valAxisOrientation || (opts.barDir === 'col' ? 'minMax' : 'minMax')) + '"/>'
 	if (opts.valAxisMaxVal || opts.valAxisMaxVal === 0) strXml += `<c:max val="${opts.valAxisMaxVal}"/>`
 	if (opts.valAxisMinVal || opts.valAxisMinVal === 0) strXml += `<c:min val="${opts.valAxisMinVal}"/>`
@@ -1853,7 +1321,7 @@ function makeSerAxis (opts: IChartOptsLib, axisId: string, valAxisId: string): s
 	strXml += `  <c:numFmt formatCode="${encodeXmlEntities(opts.serLabelFormatCode) || 'General'}" sourceLinked="0"/>`
 	strXml += '  <c:majorTickMark val="out"/>'
 	strXml += '  <c:minorTickMark val="none"/>'
-	strXml += `  <c:tickLblPos val="${opts.serAxisLabelPos || opts.barDir === 'col' ? 'low' : 'nextTo'}"/>`
+	strXml += `  <c:tickLblPos val="${opts.serAxisLabelPos || (opts.barDir === 'col' ? 'low' : 'nextTo')}"/>`
 	strXml += '  <c:spPr>'
 	strXml += '    <a:ln w="12700" cap="flat">'
 	strXml += !opts.serAxisLineShow ? '<a:noFill/>' : `<a:solidFill>${createColorElement(opts.serAxisLineColor || DEF_CHART_GRIDLINE.color)}</a:solidFill>`
@@ -1877,22 +1345,7 @@ function makeSerAxis (opts: IChartOptsLib, axisId: string, valAxisId: string): s
 	strXml += ' <c:crossAx val="' + valAxisId + '"/>'
 	strXml += ' <c:crosses val="autoZero"/>'
 	if (opts.serAxisLabelFrequency) strXml += ' <c:tickLblSkip val="' + opts.serAxisLabelFrequency + '"/>'
-
-	// Issue#149: PPT will auto-adjust these as needed after calcing the date bounds, so we only include them when specified by user
-	if (opts.serLabelFormatCode) {
-		['serAxisBaseTimeUnit', 'serAxisMajorTimeUnit', 'serAxisMinorTimeUnit'].forEach(opt => {
-			// Validate input as poorly chosen/garbage options will cause chart corruption and it wont render at all!
-			if (opts[opt] && (typeof opts[opt] !== 'string' || !['days', 'months', 'years'].includes(opt.toLowerCase()))) {
-				console.warn(`"${opt}" must be one of: 'days','months','years' !`)
-				opts[opt] = null
-			}
-		})
-		if (opts.serAxisBaseTimeUnit) strXml += ` <c:baseTimeUnit  val="${opts.serAxisBaseTimeUnit.toLowerCase()}"/>`
-		if (opts.serAxisMajorTimeUnit) strXml += ` <c:majorTimeUnit val="${opts.serAxisMajorTimeUnit.toLowerCase()}"/>`
-		if (opts.serAxisMinorTimeUnit) strXml += ` <c:minorTimeUnit val="${opts.serAxisMinorTimeUnit.toLowerCase()}"/>`
-		if (opts.serAxisMajorUnit) strXml += ` <c:majorUnit val="${opts.serAxisMajorUnit}"/>`
-		if (opts.serAxisMinorUnit) strXml += ` <c:minorUnit val="${opts.serAxisMinorUnit}"/>`
-	}
+	// NOTE: units (`serAxisMajorUnit`, `serAxisBaseTimeUnit`, etc.) do not exist for this axis: PowerPoint does not open the file when it has them
 
 	// Close ser axis tag
 	strXml += '</c:serAx>'
@@ -1975,38 +1428,84 @@ function getExcelColName (colIndex: number): string {
 }
 
 /**
- * Creates `a:innerShdw` or `a:outerShdw` depending on pass options `opts`.
- * @param {Object} opts optional shadow properties
- * @param {Object} defaults defaults for unspecified properties in `opts`
- * @see http://officeopenxml.com/drwSp-effects.php
- * @example { type: 'outer', blur: 3, offset: (23000 / 12700), angle: 90, color: '000000', opacity: 0.35, rotateWithShape: true };
+ * Shadow of a series or data point
+ * @param {ShadowProps} shadow - shadow options
  * @return {string} XML
  */
-function createShadowElement (options: ShadowProps, defaults: object): string {
-	if (!options) {
-		return '<a:effectLst/>'
-	} else if (typeof options !== 'object') {
+function createChartShadow (shadow: ShadowProps): string {
+	if (!shadow) return '<a:effectLst/>'
+	if (typeof shadow !== 'object') {
 		console.warn('`shadow` options must be an object. Ex: `{shadow: {type:\'none\'}}`')
 		return '<a:effectLst/>'
 	}
+	return createShadowElement(shadow, DEF_SHAPE_SHADOW as ShadowProps)
+}
 
-	let strXml = '<a:effectLst>'
-	const opts = { ...defaults, ...options }
-	const type = opts.type || 'outer'
-	const blur = valToPts(opts.blur)
-	const offset = valToPts(opts.offset)
-	const angle = Math.round(opts.angle * 60000)
-	const color = opts.color
-	const opacity = Math.round(opts.opacity * 100000)
-	const rotShape = opts.rotateWithShape ? 1 : 0
+/**
+ * Fill of a series
+ * @param {string} color - hex, scheme color or `transparent`
+ * @param {number} opacity - opacity (percent)
+ * @return {string} XML
+ */
+function createSeriesFill (color: string, opacity?: number): string {
+	if (color === 'transparent') return '<a:noFill/>'
+	return `<a:solidFill>${createColorElement(color, opacity ? `<a:alpha val="${Math.round(opacity * 1000)}"/>` : '')}</a:solidFill>`
+}
 
-	strXml += `<a:${type}Shdw sx="100000" sy="100000" kx="0" ky="0"  algn="bl" blurRad="${blur}" rotWithShape="${rotShape}" dist="${offset}" dir="${angle}">`
-	strXml += `<a:srgbClr val="${color}">`
-	strXml += `<a:alpha val="${opacity}"/></a:srgbClr>`
-	strXml += `</a:${type}Shdw>`
-	strXml += '</a:effectLst>'
+/**
+ * Font of the text of custom data labels (scatter). NOTE: PowerPoint uses its own defaults for what is not in the options
+ * @param {string} tag - `a:rPr` (text) or `a:defRPr` (default for a paragraph)
+ * @param {IChartOptsLib} opts - chart options
+ * @return {string} XML
+ */
+function createCustomLabelFont (tag: 'a:rPr' | 'a:defRPr', opts: IChartOptsLib): string {
+	const lang = tag === 'a:rPr' ? ` lang="${encodeXmlEntities(opts.lang) || 'en-US'}" dirty="0"` : ''
+	const size = opts.dataLabelFontSize ? ` sz="${Math.round(opts.dataLabelFontSize * 100)}"` : ''
+	const style = (opts.dataLabelFontBold ? ' b="1"' : '') + (opts.dataLabelFontItalic ? ' i="1"' : '')
+	return `<${tag}${lang}${size}${style}>` +
+		(opts.dataLabelColor ? `<a:solidFill>${createColorElement(opts.dataLabelColor)}</a:solidFill>` : '') +
+		(opts.dataLabelFontFace ? `<a:latin typeface="${encodeXmlEntities(opts.dataLabelFontFace)}"/>` : '') +
+		`</${tag}>`
+}
 
-	return strXml
+/**
+ * Position of the data labels. PowerPoint does not open the file when the type of chart does not have it
+ * @see https://learn.microsoft.com/en-us/openspecs/office_standards/ms-oi29500/e2b1697c-7adc-463d-9081-3daef72f656f
+ * @param {CHART_NAME} chartType - type of the chart (each one has its own positions in a combo chart)
+ * @param {IChartOptsLib} opts - chart options
+ * @return {string} XML
+ */
+function createDataLabelPosition (chartType: CHART_NAME, opts: IChartOptsLib): string {
+	let positions: string[] = [] // NOTE: area, bar3D, doughnut and radar have none
+	if (chartType === CHART_TYPE.BAR) positions = ['ctr', 'inBase', 'inEnd', ...((opts.barGrouping || '').includes('tacked') ? [] : ['outEnd'])]
+	else if (chartType === CHART_TYPE.PIE) positions = ['bestFit', 'ctr', 'inEnd', 'outEnd']
+	else if (chartType === CHART_TYPE.LINE || isXYChart(chartType)) positions = ['b', 'ctr', 'l', 'r', 't']
+	return positions.includes(opts.dataLabelPosition) ? `<c:dLblPos val="${opts.dataLabelPosition}"/>` : ''
+}
+
+/**
+ * Properties of the data labels, for a series or a whole chart
+ * @param {CHART_NAME} chartType - type of the chart
+ * @param {IChartOptsLib} opts - chart options
+ * @param {string} shapeProps - XML of `c:spPr`
+ * @return {string} XML
+ */
+function createDataLabelProps (chartType: CHART_NAME, opts: IChartOptsLib, shapeProps = ''): string {
+	const isPie = chartType === CHART_TYPE.PIE || chartType === CHART_TYPE.DOUGHNUT
+	return `<c:numFmt formatCode="${encodeXmlEntities(opts.dataLabelFormatCode) || 'General'}" sourceLinked="0"/>` +
+		shapeProps +
+		'<c:txPr><a:bodyPr/><a:lstStyle/><a:p><a:pPr>' +
+		`<a:defRPr b="${opts.dataLabelFontBold ? 1 : 0}" i="${opts.dataLabelFontItalic ? 1 : 0}" strike="noStrike" sz="${Math.round((opts.dataLabelFontSize || DEF_FONT_SIZE) * 100)}" u="none">` +
+		`<a:solidFill>${createColorElement(opts.dataLabelColor || DEF_FONT_COLOR)}</a:solidFill>` +
+		`<a:latin typeface="${encodeXmlEntities(opts.dataLabelFontFace) || 'Arial'}"/>` +
+		'</a:defRPr></a:pPr></a:p></c:txPr>' +
+		createDataLabelPosition(chartType, opts) +
+		'<c:showLegendKey val="0"/>' +
+		`<c:showVal val="${opts.showValue ? '1' : '0'}"/>` +
+		`<c:showCatName val="${isPie && opts.showLabel ? '1' : '0'}"/>` +
+		`<c:showSerName val="${opts.showSerName ? '1' : '0'}"/>` +
+		`<c:showPercent val="${isPie && opts.showPercent ? '1' : '0'}"/>` +
+		'<c:showBubbleSize val="0"/>'
 }
 
 /**
@@ -2018,7 +1517,7 @@ function createGridLineElement (glOpts: OptsChartGridLine): string {
 	let strXml = '<c:majorGridlines>'
 	strXml += ' <c:spPr>'
 	strXml += `  <a:ln w="${valToPts(glOpts.size || DEF_CHART_GRIDLINE.size)}" cap="${createLineCap(glOpts.cap || DEF_CHART_GRIDLINE.cap)}">`
-	strXml += '  <a:solidFill><a:srgbClr val="' + (glOpts.color || DEF_CHART_GRIDLINE.color) + '"/></a:solidFill>' // should accept scheme colors as implemented in [Pull #135]
+	strXml += '  <a:solidFill>' + createColorElement(glOpts.color || DEF_CHART_GRIDLINE.color) + '</a:solidFill>'
 	strXml += '   <a:prstDash val="' + (glOpts.style || DEF_CHART_GRIDLINE.style) + '"/><a:round/>'
 	strXml += '  </a:ln>'
 	strXml += ' </c:spPr>'
