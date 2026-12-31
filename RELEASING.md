@@ -1,6 +1,6 @@
 # PptxGenJS Release Checklist
 
-> This guide documents how to perform a PptxGenJS release.
+> This guide documents how to perform a release of `pptxgenjs-maintained`.
 > Maintainers should follow this checklist before pushing to npm or GitHub.
 
 ## 📋 Beta Releases
@@ -13,7 +13,7 @@
 ## 🚀 Build Library, Update Files
 
 1. Update `package.json` version
-2. Update `src/pptxgen.ts` version (eg: `const VERSION = '4.0.1'`)
+2. Update `src/pptxgen.ts` version (eg: `const VERSION = '4.1.0'`)
 3. Update `CHANGELOG.md` with new date
 4. Build library: npm scripts > `ship`
 5. Consolidate new changes from `src/bld/*.ts` into `types/index.d.ts` and update version in head comment
@@ -22,6 +22,18 @@
 8. Update pptxgenjs dep version in: `demos/vite-demo/package.json`
 
 ## 🧪 Run Tests Before Release
+
+### ⚠️ Run Automated Tests
+
+```bash
+npm run lint
+npm run typecheck
+npm test
+npm run test:openxml
+npm audit
+```
+
+Then open the files of `tests/openxml/decks` in PowerPoint: no automated test replaces it.
 
 ### ⚠️ Run Standard Test Suite
 
@@ -52,21 +64,16 @@ See [TESTING.md](./TESTING.md) for complete test instructions.
 
 1. Checkin all changes via GitHub Desktop
 2. Merge working branch into `main`
-3. Copy CHANGELOG entry and draft new release: [Releases](https://github.com/gitbrent/PptxGenJS/releases)
+3. Copy CHANGELOG entry and draft new release: [Releases](https://github.com/TheFraTo/pptxgenjs-maintained/releases)
 4. Use "Version x.x.x" as title and "vX.X.X" as tag
 5. Go back to Releases page, double-check title/tag, release when ready
 
 ### 🟢 Release: NPM
 
 ```bash
-cd ~/GitHub/PptxGenJS
 npm publish
 ```
 
 ## 🏁 Post-Release Tasks
 
 1. Test CDN links on README.md
-2. Load **gh-pages** branch
-3. Update `installation.md` with latest CDN version
-4. Copy contents of the newest "build" folder (from above) into `./demo-react` folder
-5. Update API documentation if needed

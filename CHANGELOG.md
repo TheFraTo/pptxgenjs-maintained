@@ -5,6 +5,58 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## 4.1.0 - Unreleased
+
+First release of `pptxgenjs-maintained`, a maintained version of [PptxGenJS](https://github.com/gitbrent/PptxGenJS/) 4.0.1. The API is the same.
+
+Where a pull request that was open on the original project fixed the same problem, it is named with its author: some were taken as they are, others were a base or a second opinion. Thank you!
+
+### Security
+
+- Removed `image-size`, which was not used and has two known vulnerabilities (GHSA-5p2g-fcmc-qvqq, GHSA-w3rx-r6r6-pgpr) ([PR 1473](https://github.com/gitbrent/PptxGenJS/pull/1473) by [otcaveuni-dev](https://github.com/otcaveuni-dev), [PR 1529](https://github.com/gitbrent/PptxGenJS/pull/1529) by [oanaOM](https://github.com/oanaOM))
+- Removed the `https` package, an empty placeholder ([PR 1463](https://github.com/gitbrent/PptxGenJS/pull/1463) by [slagiewka](https://github.com/slagiewka))
+- Names, fonts, languages, links, number formats, company and revision are escaped, and characters that XML forbids are dropped ([PR 1567](https://github.com/gitbrent/PptxGenJS/pull/1567) by [enzo-adami](https://github.com/enzo-adami), [PR 1554](https://github.com/gitbrent/PptxGenJS/pull/1554) by [chenxiaokeng666-prog](https://github.com/chenxiaokeng666-prog), [PR 1427](https://github.com/gitbrent/PptxGenJS/pull/1427) by [hhulkko](https://github.com/hhulkko), [PR 1556](https://github.com/gitbrent/PptxGenJS/pull/1556) by [namankumarchotia-jpg](https://github.com/namankumarchotia-jpg), [PR 1557](https://github.com/gitbrent/PptxGenJS/pull/1557) by [namankumarchotia-jpg](https://github.com/namankumarchotia-jpg))
+- The build no longer uses gulp: `npm audit` went from 26 vulnerabilities to 0
+
+### Fixed: files that PowerPoint repaired or refused
+
+- Package: content types, one override per slide for masters that do not exist, notes master without its own theme ([PR 1458](https://github.com/gitbrent/PptxGenJS/pull/1458) by [rupivbluegreen](https://github.com/rupivbluegreen), [PR 1462](https://github.com/gitbrent/PptxGenJS/pull/1462) by [IgnasStark](https://github.com/IgnasStark))
+- Package: shape ids used twice on a slide ([PR 1533](https://github.com/gitbrent/PptxGenJS/pull/1533) by [Steve0x2a](https://github.com/Steve0x2a)), media used twice on a slide, media names built from URLs or titles
+- Text: one set of paragraph properties per paragraph, placed first ([PR 1548](https://github.com/gitbrent/PptxGenJS/pull/1548) by [hendrickmelo](https://github.com/hendrickmelo), [PR 1160](https://github.com/gitbrent/PptxGenJS/pull/1160) by [raulneis](https://github.com/raulneis)), order of the properties of a run, indent levels above 8
+- Shadows: inner shadows of shapes ([PR 1455](https://github.com/gitbrent/PptxGenJS/pull/1455) by [dxsun97](https://github.com/dxsun97)), negative offsets, theme colors, colors with a hash
+- Shapes: usual names such as `oval` ([PR 1562](https://github.com/gitbrent/PptxGenJS/pull/1562) by [namankumarchotia-jpg](https://github.com/namankumarchotia-jpg)), `rectRadius` on shapes that have no radius, negative sizes
+- Images: proportions when only one side is above 100
+- Tables: rows with missing cells, `rowspan` past the last row, margins that are not a number ([PR 1457](https://github.com/gitbrent/PptxGenJS/pull/1457) by [rupivbluegreen](https://github.com/rupivbluegreen)), links of auto-paged tables
+- Charts: elements that a type of chart does not have or in the wrong order, empty points, values out of range (gap, overlap, hole, marker size, log scale), 3D bars with `valAxes`
+- Charts: axes without their counterpart ([PR 1540](https://github.com/gitbrent/PptxGenJS/pull/1540) by [vhinayindia](https://github.com/vhinayindia)), combo charts with a scatter chart, with a secondary axis, or with series colors ([PR 1563](https://github.com/gitbrent/PptxGenJS/pull/1563) by [namankumarchotia-jpg](https://github.com/namankumarchotia-jpg))
+- Charts: table with a wrong range in the embedded workbook ([PR 1537](https://github.com/gitbrent/PptxGenJS/pull/1537) by [michaeljgrimm](https://github.com/michaeljgrimm))
+
+### Fixed: wrong result
+
+- Writing a presentation twice, or using an options object for several calls, changed shadows, tables and options ([PR 1538](https://github.com/gitbrent/PptxGenJS/pull/1538) by [vhinayindia](https://github.com/vhinayindia), [PR 1541](https://github.com/gitbrent/PptxGenJS/pull/1541) by [vhinayindia](https://github.com/vhinayindia))
+- Text: `bullet: { type: 'bullet' }` ([PR 1457](https://github.com/gitbrent/PptxGenJS/pull/1457) by [rupivbluegreen](https://github.com/rupivbluegreen)), bullets in an aligned text, zeros in shadows, `rtlMode` and `tabStops` of a text box, `highlight` and `glow` without a color
+- Tables: auto-paged slides stay in the section of the table ([PR 1569](https://github.com/gitbrent/PptxGenJS/pull/1569) by [RealBhupesh](https://github.com/RealBhupesh)), width of merged cells when paging, margins in points that start with a zero
+- Charts: zeros were missing from the workbook, categories with several levels were in the wrong cells
+- Charts: simple categories are written as such, which Google Slides needs ([PR 1560](https://github.com/gitbrent/PptxGenJS/pull/1560) by [namankumarchotia-jpg](https://github.com/namankumarchotia-jpg), [PR 1465](https://github.com/gitbrent/PptxGenJS/pull/1465) by [eliasaronson](https://github.com/eliasaronson), [PR 1273](https://github.com/gitbrent/PptxGenJS/pull/1273) by [christiankiely](https://github.com/christiankiely))
+- Charts: number format of the X axis of scatter charts ([PR 1438](https://github.com/gitbrent/PptxGenJS/pull/1438) by [Ben-vD](https://github.com/Ben-vD)), font of the labels of scatter charts ([PR 1459](https://github.com/gitbrent/PptxGenJS/pull/1459) by [rupivbluegreen](https://github.com/rupivbluegreen)) and of pie charts ([PR 1559](https://github.com/gitbrent/PptxGenJS/pull/1559) by [namankumarchotia-jpg](https://github.com/namankumarchotia-jpg))
+- Charts: `outEnd` labels on clustered bars, theme colors in grid lines and data points, random colors when there are more series than colors
+- Media: `http:` addresses and redirects in Node.js; an SVG loaded from a path in Node.js had an invalid preview image; SVG data without `data:` in browsers
+- `write()` honours `compression`, `writeFile()` works without arguments
+- Package: `import` works in every version of Node.js and gives the same class as `require()`
+- Types: `import pptxgen` with `moduleResolution: nodenext` ([PR 1539](https://github.com/gitbrent/PptxGenJS/pull/1539) by [vhinayindia](https://github.com/vhinayindia))
+
+### Changed
+
+These cases used to give a damaged file, or an image that is an error page. They now throw an error, or reject the promise of `write()`:
+
+- `addChart()` with an unknown type, without data, or combining types that cannot be combined (3D bars, bubbles)
+- media that cannot be downloaded: address that does not answer, or HTTP error. An address that did not answer used to stop the whole Node.js process
+
+### Development
+
+- First automated tests (`npm test`), and validation with Microsoft's Open XML SDK (`npm run test:openxml`)
+- `npm run ship` is a small script (`tools/build-dist.mjs`)
+
 ## [4.0.1](https://github.com/gitbrent/PptxGenJS/releases/tag/v4.0.1) - 2025-06-25
 
 ### Fixed

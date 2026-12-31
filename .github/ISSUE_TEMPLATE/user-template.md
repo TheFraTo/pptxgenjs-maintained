@@ -12,8 +12,8 @@ We appreciate your feedback - to help the team understand your needs please comp
 ### Submission Guidelines
 
 - **If you are not using the latest release, please update and see if the issue is resolved before submitting an issue**
-- General questions or high-level topics should be posted in [Discussions](https://github.com/gitbrent/PptxGenJS/discussions)
-- Please browse the online [Documentation](https://gitbrent.github.io/PptxGenJS/) to see if your question is already addressed there
+- This is a maintained version of PptxGenJS, not the official project: only report problems that you see with `pptxgenjs-maintained`
+- Please browse the [documentation of PptxGenJS](https://gitbrent.github.io/PptxGenJS/) to see if your question is already addressed there
 
 ### Issue Category
 

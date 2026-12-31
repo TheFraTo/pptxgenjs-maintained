@@ -3,7 +3,7 @@
 - Only modify the `src/*.ts` files (do not submit `dist` or `src/bld` files)
 - New and updated properties must be added to `src/core-interfaces.ts` and `types/index.d.ts`
 - New and updated features must be included in the corresponding `demos/modules/*.mjs` file
-- Review previously accepted changes for examples on what to provide
+- See [CONTRIBUTING.md](/CONTRIBUTING.md)
 
 ## Change Summary
 <!--- Required: Provide a general summary of your changes -->
@@ -31,7 +31,7 @@
 - [ ] My changes generate no new eslint warnings
 - [ ] I have performed a self-review of my code
 - [ ] I have commented my code, particularly in hard-to-understand areas
-- [ ] I have included code/tests that prove my fix is effective or that my feature works
+- [ ] I have added a test that fails without my change, and `npm test` passes
 - [ ] I have used the "Run All Demos" feature on the [browser demo](/demos/browser/index.html) and no errors were found
 
 ## Screenshots / Sample Code (if appropriate)

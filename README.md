@@ -1,12 +1,37 @@
-# PptxGenJS
+# pptxgenjs-maintained
 
-![PptxGenJS Sample Slides](https://raw.githubusercontent.com/gitbrent/PptxGenJS/gh-pages/img/readme_banner.png)
+**A maintained version of [PptxGenJS](https://github.com/gitbrent/PptxGenJS), the JavaScript library that creates PowerPoint presentations.**
 
-![jsdelivr downloads](https://data.jsdelivr.com/v1/package/gh/gitbrent/pptxgenjs/badge)
-![NPM Downloads](https://img.shields.io/npm/dm/pptxgenjs?style=flat-square)
-![GitHub Repo stars](https://img.shields.io/github/stars/gitbrent/pptxgenjs?style=flat-square)
-![GitHub License](https://img.shields.io/github/license/gitbrent/pptxgenjs?style=flat-square)
-![TypeScript defs](https://img.shields.io/npm/types/pptxgenjs?style=flat-square)
+> [!IMPORTANT]
+> This is **not** the official project. PptxGenJS was created by [Brent Ely](https://github.com/gitbrent) and its many [contributors](#-contributors), and all the credit for the library goes to them.
+> This version starts from PptxGenJS 4.0.1, keeps the same API, and focuses on fixes. If the original project publishes these fixes, use the original.
+
+## Why this version?
+
+- **Files that open.** The last release of PptxGenJS could write files that PowerPoint had to repair, or refused: some combo charts, table options, shadows, special characters in names, notes, etc. These are fixed, each with a test.
+- **No known vulnerability.** `image-size` ([GHSA-5p2g-fcmc-qvqq](https://github.com/advisories/GHSA-5p2g-fcmc-qvqq), [GHSA-w3rx-r6r6-pgpr](https://github.com/advisories/GHSA-w3rx-r6r6-pgpr)) and `https` are gone: the only dependency is [JSZip](https://github.com/Stuk/jszip).
+- **Automated tests.** Every change runs a test suite, and the demo presentations are checked with Microsoft's [Open XML SDK](https://github.com/dotnet/Open-XML-SDK).
+
+The full list is in the [changelog](CHANGELOG.md).
+
+## Moving from PptxGenJS
+
+```bash
+npm uninstall pptxgenjs
+npm install pptxgenjs-maintained
+```
+
+```js
+import pptxgen from "pptxgenjs-maintained";
+```
+
+Or keep your imports as they are, with an alias (this also works for a dependency of a dependency, with [`overrides`](https://docs.npmjs.com/cli/configuring-npm/package-json#overrides)):
+
+```bash
+npm install pptxgenjs@npm:pptxgenjs-maintained
+```
+
+The API is the one of PptxGenJS 4.0.1, so its [documentation](https://gitbrent.github.io/PptxGenJS/) applies. Before you switch, read "Changed" in the [changelog](CHANGELOG.md): a few mistakes that used to give a damaged file now throw an error.
 
 ## 🚀 Features
 
@@ -50,7 +75,7 @@ Design custom slides, charts, images, tables, and templates programmatically - n
 
 ## 🌐 Live Demos
 
-Try PptxGenJS right in your browser - no setup required.
+Try PptxGenJS right in your browser - no setup required. These demos are hosted by the original project and run its version of the library.
 
 - [Basic Slide Demo](https://gitbrent.github.io/PptxGenJS/demos/) - Build a basic presentation in seconds
 - [Full Feature Showcase](https://gitbrent.github.io/PptxGenJS/demo/browser/index.html) - Explore every available feature
@@ -59,40 +84,38 @@ Try PptxGenJS right in your browser - no setup required.
 
 ## 📦 Installation
 
-Choose your preferred method to install **PptxGenJS**:
+Choose your preferred method:
 
 ### Quick Install (Node-based)
 
 ```bash
-npm install pptxgenjs
+npm install pptxgenjs-maintained
 ```
 
 ```bash
-yarn add pptxgenjs
+yarn add pptxgenjs-maintained
 ```
 
 ### CDN (Browser Usage)
 
-Use the bundled or minified version via [jsDelivr](https://www.jsdelivr.com/package/gh/gitbrent/pptxgenjs):
+Use the bundled or minified version via [jsDelivr](https://www.jsdelivr.com/package/npm/pptxgenjs-maintained):
 
 ```html
-<script src="https://cdn.jsdelivr.net/gh/gitbrent/pptxgenjs/dist/pptxgen.bundle.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/pptxgenjs-maintained/dist/pptxgen.bundle.js"></script>
 ```
 
 > Includes the sole dependency (JSZip) in one file.
 
-📁 Advanced: Separate Files, Direct Download
-
-Download from GitHub: [Latest Release](https://github.com/gitbrent/PptxGenJS/releases/latest)
+Or load JSZip yourself:
 
 ```html
-<script src="PptxGenJS/libs/jszip.min.js"></script>
-<script src="PptxGenJS/dist/pptxgen.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/jszip@3/dist/jszip.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/pptxgenjs-maintained/dist/pptxgen.min.js"></script>
 ```
 
 ## 🚀 Universal Compatibility
 
-PptxGenJS works seamlessly in **modern web and Node environments**, thanks to dual ESM and CJS builds and zero runtime dependencies. Whether you're building a CLI tool, an Electron app, or a web-based presentation builder, the library adapts automatically to your stack.
+PptxGenJS works seamlessly in **modern web and Node environments**, thanks to dual ESM and CJS builds. Whether you're building a CLI tool, an Electron app, or a web-based presentation builder, the library adapts automatically to your stack.
 
 ### Supported Platforms
 
@@ -118,7 +141,7 @@ PptxGenJS PowerPoint presentations are created via JavaScript by following 4 bas
 #### Angular/React, ES6, TypeScript
 
 ```typescript
-import pptxgen from "pptxgenjs";
+import pptxgen from "pptxgenjs-maintained";
 
 // 1. Create a new Presentation
 let pres = new pptxgen();
@@ -175,31 +198,26 @@ Perfect for transforming:
 
 ## 📚 Full Documentation
 
-Complete API reference, tutorials, and integration guides are available on the official docs site: [https://gitbrent.github.io/PptxGenJS](https://gitbrent.github.io/PptxGenJS)
+Complete API reference, tutorials, and integration guides are available on the docs site of the original project: [https://gitbrent.github.io/PptxGenJS](https://gitbrent.github.io/PptxGenJS)
 
-## 🛠️ Issues / Suggestions
+## 🛠️ Issues and contributions
 
-Please file issues or suggestions on the [issues page on github](https://github.com/gitbrent/PptxGenJS/issues/new), or even better, [submit a pull request](https://github.com/gitbrent/PptxGenJS/pulls). Feedback is always welcome!
+Report problems of this version [here](https://github.com/TheFraTo/pptxgenjs-maintained/issues), not to the original project. The most useful report is a few lines of code that write a file PowerPoint does not open.
 
-When reporting issues, please include a code snippet or a link demonstrating the problem.
-Here is a small [jsFiddle](https://jsfiddle.net/gitbrent/L1uctxm0/) that is already configured and uses the latest PptxGenJS code.
+To contribute, see [CONTRIBUTING.md](CONTRIBUTING.md).
 
-## 🆘 Need Help?
+### Known limits
 
-Sometimes implementing a new library can be a difficult task and the slightest mistake will keep something from working. We've all been there!
-
-If you are having issues getting a presentation to generate, check out the code in the `demos` directory. There
-are demos for browser, node and, react that contain working examples of every available library feature.
-
-- Use a pre-configured jsFiddle to test with: [PptxGenJS Fiddle](https://jsfiddle.net/gitbrent/L1uctxm0/)
-- [View questions tagged `PptxGenJS` on StackOverflow](https://stackoverflow.com/questions/tagged/pptxgenjs?sort=votes&pageSize=50). If you can't find your question, [ask it yourself](https://stackoverflow.com/questions/ask?tags=PptxGenJS) - be sure to tag it `pptxgenjs`.
-- Ask your AI pair programmer! All major LLMs have ingested the pptxgenjs library and have the ability to answer functionality questions and provide code.
+- `margin` of a text box: an array is read as `[left, right, bottom, top]`, while the type definitions say `[top, right, bottom, left]`. It is the behavior of PptxGenJS 4.0.1, and presentations depend on it, so it has not been changed.
+- An SVG image needs a browser to have a preview image. In Node.js, recent versions of PowerPoint show the SVG, older ones show a placeholder.
 
 ## 🙏 Contributors
 
-Thank you to everyone for the contributions and suggestions! ❤️
+PptxGenJS is the work of [Brent Ely](https://github.com/gitbrent) and of [everyone who contributed to it](https://github.com/gitbrent/PptxGenJS/graphs/contributors). ❤️
 
-Special Thanks:
+Several fixes of this version come from pull requests that were open on the original project. Their authors are named in the [changelog](CHANGELOG.md).
+
+Special thanks of the original project:
 
 - [Dzmitry Dulko](https://github.com/DzmitryDulko) - Getting the project published on NPM
 - [Michal Kacerovský](https://github.com/kajda90) - New Master Slide Layouts and Chart expertise
@@ -211,14 +229,8 @@ Special Thanks:
 
 PowerPoint shape definitions and some XML code via [Officegen Project](https://github.com/Ziv-Barber/officegen)
 
-## 🌟 Support the Open Source Community
-
-If you find this library useful, consider contributing to open-source projects, or sharing your knowledge on the open social web. Together, we can build free tools and resources that empower everyone.
-
-[@gitbrent@fosstodon.org](https://fosstodon.org/@gitbrent)
-
 ## 📜 License
 
-Copyright &copy; 2015-present [Brent Ely](https://github.com/gitbrent/)
+[MIT](LICENSE), like the original.
 
-[MIT](https://github.com/gitbrent/PptxGenJS/blob/master/LICENSE)
+Copyright &copy; 2015-present [Brent Ely](https://github.com/gitbrent/)

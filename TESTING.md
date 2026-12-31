@@ -1,6 +1,6 @@
 # PptxGenJS Testing Guide
 
-This document outlines how to manually test PptxGenJS across supported platforms and environments prior to release.
+The automated tests are described in [CONTRIBUTING.md](./CONTRIBUTING.md). This document outlines how to manually test PptxGenJS across supported platforms and environments prior to release.
 
 > ✅ Run these tests to ensure compatibility with major bundlers, runtimes, and front-end frameworks.
 
