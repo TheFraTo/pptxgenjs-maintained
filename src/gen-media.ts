@@ -5,153 +5,111 @@
 import { IMG_BROKEN } from './core-enums'
 import { PresSlide, SlideLayout, ISlideRelMedia } from './core-interfaces'
 
+/** Real Node runtime (not a bundler's shim) */
+const isNode = typeof process !== 'undefined' && !!process.versions?.node && process.release?.name === 'node'
+
+const MAX_REDIRECTS = 5
+
+/**
+ * Download a file (Node)
+ * @param {string} url - HTTP(S) address
+ * @param {number} redirects - number of redirects that can still be followed
+ * @return {Promise<Buffer>} content
+ */
+async function download(url: string, redirects = MAX_REDIRECTS): Promise<Buffer> {
+	const { default: client } = url.toLowerCase().startsWith('https:') ? await import('node:https') : await import('node:http')
+
+	return await new Promise<Buffer>((resolve, reject) => {
+		client.get(url, res => {
+			const { statusCode, headers } = res
+			if (statusCode >= 300 && statusCode < 400 && headers.location) {
+				res.resume() // (the content is not used)
+				if (redirects > 0) resolve(download(new URL(headers.location, url).href, redirects - 1))
+				else reject(new Error('too many redirects'))
+				return
+			}
+			if (statusCode < 200 || statusCode >= 300) {
+				res.resume()
+				reject(new Error(`HTTP status ${statusCode}`))
+				return
+			}
+			const chunks: Buffer[] = []
+			res.on('data', (chunk: Buffer) => chunks.push(chunk))
+			res.on('end', () => resolve(Buffer.concat(chunks)))
+			res.on('error', reject)
+		}).on('error', reject) // NOTE: without this one, an address that does not answer stops the whole process
+	})
+}
+
+/**
+ * Read a file or an URL (Node)
+ * @param {string} path - path or URL
+ * @return {Promise<string>} base64
+ */
+async function readNodeMedia(path: string): Promise<string> {
+	if (/^https?:/i.test(path)) return (await download(path)).toString('base64')
+	const { default: fs } = await import('node:fs')
+	return fs.readFileSync(path).toString('base64')
+}
+
+/**
+ * Read an URL (browser)
+ * @param {string} path - URL
+ * @return {Promise<string>} data URL
+ */
+async function readBrowserMedia(path: string): Promise<string> {
+	return await new Promise<string>((resolve, reject) => {
+		const xhr = new XMLHttpRequest()
+		xhr.onload = () => {
+			if (xhr.status >= 400) {
+				reject(new Error(`HTTP status ${xhr.status}`))
+				return
+			}
+			const reader = new FileReader()
+			reader.onloadend = () => resolve(reader.result as string)
+			reader.readAsDataURL(xhr.response)
+		}
+		xhr.onerror = () => reject(new Error('xhr.onerror'))
+		xhr.open('GET', path)
+		xhr.responseType = 'blob'
+		xhr.send()
+	})
+}
+
 /**
  * Encode Image/Audio/Video into base64
  * @param {PresSlide | SlideLayout} layout - slide layout
  * @return {Promise} promise
  */
 export function encodeSlideMediaRels(layout: PresSlide | SlideLayout): Array<Promise<string>> {
-	// STEP 1: Detect real Node runtime once
-	const isNode = typeof process !== 'undefined' && !!process.versions?.node && process.release?.name === 'node'
-	// These will be filled only when we’re in Node
-	let fs: typeof import('node:fs') | undefined
-	let https: typeof import('node:https') | undefined
+	// PERF: Same `path` = same media: load it once
+	const relsByPath = new Map<string, ISlideRelMedia[]>()
+	const previewRels: ISlideRelMedia[] = []
 
-	// STEP 2: Lazy-load Node built-ins if needed
-	const loadNodeDeps = isNode
-		? async () => {
-			; ({ default: fs } = await import('node:fs')); ({ default: https } = await import('node:https'))
-		}
-		: async () => { }
-	// Immediately start it when we know we’re in Node
-	if (isNode) loadNodeDeps()
-
-	// STEP 3: Prepare promises list
-	const imageProms: Array<Promise<string>> = []
-
-	// A: Capture all audio/image/video candidates for encoding (filtering online/pre-encoded)
-	const candidateRels = layout._relsMedia.filter(
-		rel => rel.type !== 'online' && !rel.data && (!rel.path || (rel.path && !rel.path.includes('preencoded')))
-	)
-
-	// B: PERF: Mark dupes (same `path`) to avoid loading the same media over-and-over!
-	const unqPaths: string[] = []
-	candidateRels.forEach(rel => {
-		if (!unqPaths.includes(rel.path)) {
-			rel.isDuplicate = false
-			unqPaths.push(rel.path)
-		} else {
-			rel.isDuplicate = true
+	layout._relsMedia.forEach(rel => {
+		if (rel.type === 'online') return
+		// "SVG:" base64 data still requires a png to be generated (`isSvgPng` flag this as the preview image, not the SVG itself)
+		if (rel.data) {
+			if (rel.isSvgPng) previewRels.push(rel)
+		} else if (!rel.path?.includes('preencoded')) {
+			relsByPath.set(rel.path, [...(relsByPath.get(rel.path) || []), rel])
 		}
 	})
 
-	// STEP 4: Read/Encode each unique media item
-	candidateRels
-		.filter(rel => !rel.isDuplicate)
-		.forEach(rel => {
-			imageProms.push(
-				(async () => {
-					if (!https) await loadNodeDeps()
+	const loadProms = Array.from(relsByPath).map(async ([path, rels]) => {
+		let data = IMG_BROKEN
+		try {
+			data = isNode ? await readNodeMedia(path) : await readBrowserMedia(path)
+		} catch (ex) {
+			throw new Error(`ERROR: Unable to load media: "${path}"\n${String(ex)}`)
+		} finally {
+			rels.forEach(rel => (rel.data = data))
+		}
+		await Promise.all(rels.filter(rel => rel.isSvgPng).map(createSvgPngPreview))
+		return 'done'
+	})
 
-					// ────────────  NODE LOCAL FILE  ────────────
-					if (isNode && fs && rel.path.indexOf('http') !== 0) {
-						try {
-							const bitmap = fs.readFileSync(rel.path)
-							rel.data = Buffer.from(bitmap).toString('base64')
-							candidateRels
-								.filter(dupe => dupe.isDuplicate && dupe.path === rel.path)
-								.forEach(dupe => (dupe.data = rel.data))
-							return 'done'
-						} catch (ex) {
-							rel.data = IMG_BROKEN
-							candidateRels
-								.filter(dupe => dupe.isDuplicate && dupe.path === rel.path)
-								.forEach(dupe => (dupe.data = rel.data))
-							throw new Error(`ERROR: Unable to read media: "${rel.path}"\n${String(ex)}`)
-						}
-					}
-
-					// ────────────  NODE HTTP(S)  ────────────
-					if (isNode && https && rel.path.startsWith('http')) {
-						return await new Promise<string>((resolve, reject) => {
-							https.get(rel.path, res => {
-								let raw = ''
-								res.setEncoding('binary') // IMPORTANT: Only binary encoding works
-								res.on('data', chunk => (raw += chunk))
-								res.on('end', () => {
-									rel.data = Buffer.from(raw, 'binary').toString('base64')
-									candidateRels
-										.filter(dupe => dupe.isDuplicate && dupe.path === rel.path)
-										.forEach(dupe => (dupe.data = rel.data))
-									resolve('done')
-								})
-								res.on('error', () => {
-									rel.data = IMG_BROKEN
-									candidateRels
-										.filter(dupe => dupe.isDuplicate && dupe.path === rel.path)
-										.forEach(dupe => (dupe.data = rel.data))
-									reject(new Error(`ERROR! Unable to load image (https.get): ${rel.path}`))
-								})
-							})
-						})
-					}
-
-					// ────────────  BROWSER  ────────────
-					return await new Promise<string>((resolve, reject) => {
-						// A: build request
-						const xhr = new XMLHttpRequest()
-						xhr.onload = () => {
-							const reader = new FileReader()
-							reader.onloadend = () => {
-								rel.data = reader.result as string
-								candidateRels
-									.filter(dupe => dupe.isDuplicate && dupe.path === rel.path)
-									.forEach(dupe => (dupe.data = rel.data))
-								if (!rel.isSvgPng) {
-									resolve('done')
-								} else {
-									createSvgPngPreview(rel)
-										.then(() => resolve('done'))
-										.catch(reject)
-								}
-							}
-							reader.readAsDataURL(xhr.response)
-						}
-						xhr.onerror = () => {
-							rel.data = IMG_BROKEN
-							candidateRels
-								.filter(dupe => dupe.isDuplicate && dupe.path === rel.path)
-								.forEach(dupe => (dupe.data = rel.data))
-							reject(new Error(`ERROR! Unable to load image (xhr.onerror): ${rel.path}`))
-						}
-						// B: execute request
-						xhr.open('GET', rel.path)
-						xhr.responseType = 'blob'
-						xhr.send()
-					})
-				})(),
-			)
-		})
-
-	// STEP 5: SVG-PNG previews
-	// ......: "SVG:" base64 data still requires a png to be generated
-	// ......: (`isSvgPng` flag this as the preview image, not the SVG itself)
-	layout._relsMedia
-		.filter(rel => rel.isSvgPng && rel.data)
-		.forEach(rel => {
-			(async () => {
-				if (isNode && !fs) await loadNodeDeps()
-				if (isNode && fs) {
-					// console.log('Sorry, SVG is not supported in Node (more info: https://github.com/gitbrent/PptxGenJS/issues/401)')
-					rel.data = IMG_BROKEN
-					imageProms.push(Promise.resolve('done'))
-				} else {
-					imageProms.push(createSvgPngPreview(rel))
-				}
-			})()
-		})
-
-	return imageProms
+	return [...loadProms, ...previewRels.map(createSvgPngPreview)]
 }
 
 /**
@@ -160,6 +118,11 @@ export function encodeSlideMediaRels(layout: PresSlide | SlideLayout): Array<Pro
  * @return {Promise} promise
  */
 async function createSvgPngPreview(rel: ISlideRelMedia): Promise<string> {
+	if (isNode) {
+		// NOTE: Node cannot draw an SVG (https://github.com/gitbrent/PptxGenJS/issues/401): PowerPoint shows the SVG itself, older versions show this image
+		rel.data = IMG_BROKEN
+		return 'done'
+	}
 	return await new Promise((resolve, reject) => {
 		// A: Create
 		const image = new Image()
