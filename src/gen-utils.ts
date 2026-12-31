@@ -56,14 +56,59 @@ export function getUuid (uuidFormat: string): string {
 }
 
 /**
- * Replace special XML characters with HTML-encoded strings
+ * Replace special XML characters with HTML-encoded strings, and drop the characters that XML forbids
+ * (control characters, U+FFFE/U+FFFF, lone surrogates): a single one of them makes the whole file unreadable
  * @param {string} xml - XML string to encode
  * @returns {string} escaped XML
  */
 export function encodeXmlEntities (xml: string): string {
 	// NOTE: Dont use short-circuit eval here as value c/b "0" (zero) etc.!
 	if (typeof xml === 'undefined' || xml == null) return ''
-	return xml.toString().replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&apos;')
+	return xml.toString()
+		// eslint-disable-next-line no-control-regex
+		.replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\uFFFE\uFFFF]/g, '')
+		.replace(/[\uD800-\uDBFF][\uDC00-\uDFFF]|[\uD800-\uDFFF]/g, match => (match.length === 2 ? match : ''))
+		.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&apos;')
+}
+
+/**
+ * Deep copy of the arrays/objects passed by the user. The library completes and rewrites options while it works:
+ * without a copy, an object used twice (ex: a shared `shadow`) is converted twice and ends up with invalid values.
+ * @param {T} value - options, table rows, chart data, etc.
+ * @returns {T} a copy (strings, functions, class instances, typed arrays, etc. are kept as they are)
+ */
+export function cloneInput<T> (value: T): T {
+	if (Array.isArray(value)) return value.map(item => cloneInput(item)) as unknown as T
+	if (value && typeof value === 'object') {
+		const proto = Object.getPrototypeOf(value)
+		// NOTE: `Object.getPrototypeOf(proto) === null` also accepts plain objects that come from another realm (iframe, vm)
+		if (proto === null || Object.getPrototypeOf(proto) === null) {
+			return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, cloneInput(item)])) as T
+		}
+	}
+	return value
+}
+
+const IMAGE_EXTENSIONS = ['bmp', 'emf', 'gif', 'ico', 'jpeg', 'jpg', 'png', 'svg', 'tif', 'tiff', 'webp', 'wmf']
+
+/**
+ * Extension of a media file, without anything that is not allowed in a part name
+ * @param {string} name - path, URL or extension (ex: `photo.JPG?width=540`, `mp4`)
+ * @param {string} defaultExtn - used when there is no extension
+ * @returns {string} extension (ex: `jpg`)
+ */
+export function getMediaExtension (name: string, defaultExtn: string): string {
+	return /^[a-z0-9]+/i.exec(name.split(/[?#]/)[0].split(/[\\/]/).pop().split('.').pop())?.[0].toLowerCase() || defaultExtn
+}
+
+/**
+ * Same as `getMediaExtension()` for images: `png` is used when the name does not end with a known extension (ex: `https://site.com/photo/300`)
+ * @param {string} name - path, URL or extension
+ * @returns {string} extension
+ */
+export function getImageExtension (name: string): string {
+	const extn = getMediaExtension(name, 'png')
+	return IMAGE_EXTENSIONS.includes(extn) ? extn : 'png'
 }
 
 /**

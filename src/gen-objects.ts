@@ -48,7 +48,17 @@ import {
 	TextPropsOptions,
 } from './core-interfaces'
 import { getSlidesForTableRows } from './gen-tables'
-import { encodeXmlEntities, getNewRelId, getSmartParseNumber, inch2Emu, valToPts, correctShadowOptions } from './gen-utils'
+import {
+	cloneInput,
+	correctShadowOptions,
+	encodeXmlEntities,
+	getImageExtension,
+	getMediaExtension,
+	getNewRelId,
+	getSmartParseNumber,
+	inch2Emu,
+	valToPts,
+} from './gen-utils'
 
 /** counter for included charts (used for index in their filenames) */
 let _chartCounter = 0
@@ -165,7 +175,7 @@ export function addChartDefinition(target: PresSlide, type: CHART_NAME | IChartM
 		type.forEach(obj => {
 			tmpData = tmpData.concat(obj.data)
 		})
-		tmpOpt = data || opt
+		tmpOpt = data && !Array.isArray(data) ? data : opt
 	} else {
 		tmpData = data
 		tmpOpt = opt
@@ -202,9 +212,7 @@ export function addChartDefinition(target: PresSlide, type: CHART_NAME | IChartM
 	options.y = typeof options.y !== 'undefined' && options.y != null && !isNaN(Number(options.y)) ? options.y : 1
 	options.w = options.w || '50%'
 	options.h = options.h || '50%'
-	options.objectName = options.objectName
-		? encodeXmlEntities(options.objectName)
-		: `Chart ${target._slideObjects.filter(obj => obj._type === SLIDE_OBJECT_TYPES.chart).length}`
+	options.objectName = options.objectName || `Chart ${target._slideObjects.filter(obj => obj._type === SLIDE_OBJECT_TYPES.chart).length}`
 
 	// B: Options: misc
 	if (!['bar', 'col'].includes(options.barDir || '')) options.barDir = 'col'
@@ -401,7 +409,7 @@ export function addImageDefinition(target: PresSlide, opt: ImageProps): void {
 	const strImageData = opt.data || ''
 	const strImagePath = opt.path || ''
 	let imageRelId = getNewRelId(target)
-	const objectName = opt.objectName ? encodeXmlEntities(opt.objectName) : `Image ${target._slideObjects.filter(obj => obj._type === SLIDE_OBJECT_TYPES.image).length}`
+	const objectName = opt.objectName || `Image ${target._slideObjects.filter(obj => obj._type === SLIDE_OBJECT_TYPES.image).length}`
 
 	// REALITY-CHECK:
 	if (!strImagePath && !strImageData) {
@@ -419,19 +427,11 @@ export function addImageDefinition(target: PresSlide, opt: ImageProps): void {
 	}
 
 	// STEP 1: Set extension
-	// NOTE: Split to address URLs with params (eg: `path/brent.jpg?someParam=true`)
-	let strImgExtn = (
-		strImagePath
-			.substring(strImagePath.lastIndexOf('/') + 1)
-			.split('?')[0]
-			.split('.')
-			.pop()
-			.split('#')[0] || 'png'
-	).toLowerCase()
+	let strImgExtn = getImageExtension(strImagePath)
 
 	// However, pre-encoded images can be whatever mime-type they want (and good for them!)
 	if (strImageData && /image\/(\w+);/.exec(strImageData) && /image\/(\w+);/.exec(strImageData).length > 0) {
-		strImgExtn = /image\/(\w+);/.exec(strImageData)[1]
+		strImgExtn = getImageExtension(/image\/(\w+);/.exec(strImageData)[1])
 	} else if (strImageData?.toLowerCase().includes('image/svg+xml')) {
 		strImgExtn = 'svg'
 	}
@@ -506,13 +506,13 @@ export function addImageDefinition(target: PresSlide, opt: ImageProps): void {
 	if (typeof objHyperlink === 'object') {
 		if (!objHyperlink.url && !objHyperlink.slide) throw new Error('ERROR: `hyperlink` option requires either: `url` or `slide`')
 		else {
-			imageRelId++
+			imageRelId = getNewRelId(target) // NOTE: an SVG image uses two rels, so this isnt always `imageRelId + 1`
 
 			target._rels.push({
 				type: SLIDE_OBJECT_TYPES.hyperlink,
 				data: objHyperlink.slide ? 'slide' : 'dummy',
 				rId: imageRelId,
-				Target: objHyperlink.url || objHyperlink.slide.toString(),
+				Target: encodeXmlEntities(objHyperlink.url) || objHyperlink.slide.toString(),
 			})
 
 			objHyperlink._rId = imageRelId
@@ -540,7 +540,7 @@ export function addMediaDefinition(target: PresSlide, opt: MediaProps): void {
 	const strType = opt.type || 'audio'
 	let strExtn = ''
 	const strCover = opt.cover || IMG_PLAYBTN
-	const objectName = opt.objectName ? encodeXmlEntities(opt.objectName) : `Media ${target._slideObjects.filter(obj => obj._type === SLIDE_OBJECT_TYPES.media).length}`
+	const objectName = opt.objectName || `Media ${target._slideObjects.filter(obj => obj._type === SLIDE_OBJECT_TYPES.media).length}`
 	const slideData: ISlideObject = { _type: SLIDE_OBJECT_TYPES.media }
 
 	// STEP 1: REALITY-CHECK
@@ -558,7 +558,7 @@ export function addMediaDefinition(target: PresSlide, opt: MediaProps): void {
 
 	// FIXME: 20190707
 	// strType = strData ? strData.split(';')[0].split('/')[0] : strType
-	strExtn = opt.extn || (strData ? strData.split(';')[0].split('/')[1] : strPath.split('.').pop()) || 'mp3'
+	strExtn = getMediaExtension(opt.extn || (strData ? strData.split(';')[0].split('/')[1] : strPath), strType === 'video' ? 'mp4' : 'mp3')
 
 	// STEP 2: Set type, media
 	slideData.mtype = strType
@@ -591,7 +591,7 @@ export function addMediaDefinition(target: PresSlide, opt: MediaProps): void {
 			type: 'online',
 			extn: strExtn,
 			rId: relId1,
-			Target: strLink,
+			Target: encodeXmlEntities(strLink),
 		})
 		slideData.mediaRid = relId1
 
@@ -696,9 +696,7 @@ export function addShapeDefinition(target: PresSlide, shapeName: SHAPE_NAME, opt
 	options.y = options.y || (options.y === 0 ? 0 : 1)
 	options.w = options.w || (options.w === 0 ? 0 : 1)
 	options.h = options.h || (options.h === 0 ? 0 : 1)
-	options.objectName = options.objectName
-		? encodeXmlEntities(options.objectName)
-		: `Shape ${target._slideObjects.filter(obj => obj._type === SLIDE_OBJECT_TYPES.text).length}`
+	options.objectName = options.objectName || `Shape ${target._slideObjects.filter(obj => obj._type === SLIDE_OBJECT_TYPES.text).length}`
 
 	// 3: Handle line (lots of deprecated opts)
 	if (typeof options.line === 'string') {
@@ -739,7 +737,7 @@ export function addTableDefinition(
 ): PresSlide[] {
 	const slides: PresSlide[] = [target] // Create array of Slides as more may be added by auto-paging
 	const opt: TableProps = options && typeof options === 'object' ? options : {}
-	opt.objectName = opt.objectName ? encodeXmlEntities(opt.objectName) : `Table ${target._slideObjects.filter(obj => obj._type === SLIDE_OBJECT_TYPES.table).length}`
+	opt.objectName = opt.objectName || `Table ${target._slideObjects.filter(obj => obj._type === SLIDE_OBJECT_TYPES.table).length}`
 
 	// STEP 1: REALITY-CHECK
 	{
@@ -1027,9 +1025,7 @@ export function addTextDefinition(target: PresSlide, text: TextProps[], opts: Te
 			}
 
 			// A.4: Other options
-			itemOpts.objectName = itemOpts.objectName
-				? encodeXmlEntities(itemOpts.objectName)
-				: `Text ${target._slideObjects.filter(obj => obj._type === SLIDE_OBJECT_TYPES.text).length}`
+			itemOpts.objectName = itemOpts.objectName || `Text ${target._slideObjects.filter(obj => obj._type === SLIDE_OBJECT_TYPES.text).length}`
 
 			// B:
 			if (itemOpts.shape === SHAPE_TYPE.LINE) {
@@ -1126,7 +1122,7 @@ export function addPlaceholdersToSlideLayouts(slide: PresSlide): void {
 			// NOTE: Check to ensure a placeholder does not already exist on the Slide
 			// They are created when they have been populated with text (ex: `slide.addText('Hi', { placeholder:'title' });`)
 			if (slide._slideObjects.filter(slideObj => slideObj.options && slideObj.options.placeholder === slideLayoutObj.options.placeholder).length === 0) {
-				addTextDefinition(slide, [{ text: '' }], slideLayoutObj.options, false)
+				addTextDefinition(slide, [{ text: '' }], cloneInput(slideLayoutObj.options), false)
 			}
 		}
 	})
@@ -1157,19 +1153,19 @@ export function addBackgroundDefinition(props: BackgroundProps, target: SlideLay
 	if (props && (props.path || props.data)) {
 		// Allow the use of only the data key (`path` isnt reqd)
 		props.path = props.path || 'preencoded.png'
-		let strImgExtn = (props.path.split('.').pop() || 'png').split('?')[0] // Handle "blah.jpg?width=540" etc.
+		let strImgExtn = getImageExtension(props.path)
 		if (strImgExtn === 'jpg') strImgExtn = 'jpeg' // base64-encoded jpg's come out as "data:image/jpeg;base64,/9j/[...]", so correct exttnesion to avoid content warnings at PPT startup
 
 		target._relsMedia = target._relsMedia || []
-		const intRels = target._relsMedia.length + 1
-		// NOTE: `Target` cannot have spaces (eg:"Slide 1-image-1.jpg") or a "presentation is corrupt" warning comes up
+		const intRels = getNewRelId(target as PresSlide)
+		// NOTE: Dont use the slide/master name in `Target`: it can have characters that arent allowed in a part name
 		target._relsMedia.push({
 			path: props.path,
 			type: SLIDE_OBJECT_TYPES.image,
 			extn: strImgExtn,
 			data: props.data || null,
 			rId: intRels,
-			Target: `../media/${(target._name || '').replace(/\s+/gi, '-')}-image-${target._relsMedia.length + 1}.${strImgExtn}`,
+			Target: `../media/background-${target._slideNum}-${target._relsMedia.length + 1}.${strImgExtn}`,
 		})
 		target._bkgdImgRid = intRels
 	}
@@ -1208,7 +1204,7 @@ function createHyperlinkRels(
 			createHyperlinkRels(target, text, cellOpts)
 		} else if (Array.isArray(text.text)) {
 			createHyperlinkRels(target, text.text, options && options[idx] ? [options[idx]] : undefined)
-		} else if (text && typeof text === 'object' && text.options && text.options.hyperlink && !text.options.hyperlink._rId) {
+		} else if (text && typeof text === 'object' && text.options && text.options.hyperlink) {
 			if (typeof text.options.hyperlink !== 'object') {
 				console.log('ERROR: text `hyperlink` option should be an object. Ex: `hyperlink: {url:\'https://github.com\'}` ')
 			}
@@ -1216,27 +1212,22 @@ function createHyperlinkRels(
 				console.log('ERROR: \'hyperlink requires either: `url` or `slide`\'')
 			}
 			else {
-				const relId = getNewRelId(target)
+				const linkTarget = encodeXmlEntities(text.options.hyperlink.url) || text.options.hyperlink.slide.toString()
+				const { _rId } = text.options.hyperlink
 
-				target._rels.push({
-					type: SLIDE_OBJECT_TYPES.hyperlink,
-					data: text.options.hyperlink.slide ? 'slide' : 'dummy',
-					rId: relId,
-					Target: encodeXmlEntities(text.options.hyperlink.url) || text.options.hyperlink.slide.toString(),
-				})
+				// NOTE: with auto-paging, `_rId` can come from another slide, where it is the ID of something else
+				if (!_rId || !target._rels.some(rel => rel.rId === _rId && rel.Target === linkTarget)) {
+					const relId = getNewRelId(target)
 
-				text.options.hyperlink._rId = relId
-			}
-		}
-		else if (text && typeof text === 'object' && text.options && text.options.hyperlink && text.options.hyperlink._rId) {
-			// NOTE: auto-paging will create new slides, but skip above as _rId exists, BUT this is a new slide, so add rels!
-			if (target._rels.filter(rel => rel.rId === text.options.hyperlink._rId).length === 0) {
-				target._rels.push({
-					type: SLIDE_OBJECT_TYPES.hyperlink,
-					data: text.options.hyperlink.slide ? 'slide' : 'dummy',
-					rId: text.options.hyperlink._rId,
-					Target: encodeXmlEntities(text.options.hyperlink.url) || text.options.hyperlink.slide.toString(),
-				})
+					target._rels.push({
+						type: SLIDE_OBJECT_TYPES.hyperlink,
+						data: text.options.hyperlink.slide ? 'slide' : 'dummy',
+						rId: relId,
+						Target: linkTarget,
+					})
+
+					text.options.hyperlink._rId = relId
+				}
 			}
 		}
 	})

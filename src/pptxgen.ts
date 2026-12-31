@@ -99,6 +99,8 @@ import * as genTable from './gen-tables'
 import * as genXml from './gen-xml'
 
 const VERSION = '4.0.1'
+/** Layouts are numbered after the slides: this number is part of the media file names, so it must be out of reach for a slide */
+const LAYOUT_NUM_BASE = 1000000
 
 export default class PptxGenJS implements IPresentationProps {
 	// Property getters/setters
@@ -349,7 +351,7 @@ export default class PptxGenJS implements IPresentationProps {
 				_relsChart: [],
 				_relsMedia: [],
 				_slide: null,
-				_slideNum: 1000,
+				_slideNum: LAYOUT_NUM_BASE,
 				_slideNumberProps: null,
 				_slideObjects: [],
 			},
@@ -382,17 +384,13 @@ export default class PptxGenJS implements IPresentationProps {
 	/**
 	 * Provides an API for `addTableDefinition` to create slides as needed for auto-paging
 	 * @param {AddSlideProps} options - slide masterName and/or sectionTitle
+	 * @param {number} fromSlideNum - number of the slide the table started on: new slides go to the same section
 	 * @return {PresSlide} new Slide
 	 */
-	private readonly addNewSlide = (options?: AddSlideProps): PresSlide => {
-		// Continue using sections if the first slide using auto-paging has a Section
-		const sectAlreadyInUse =
-			this.sections.length > 0 &&
-			this.sections[this.sections.length - 1]._slides.filter(slide => slide._slideNum === this.slides[this.slides.length - 1]._slideNum).length > 0
+	private readonly addNewSlide = (options: AddSlideProps, fromSlideNum: number): PresSlide => {
+		const section = this.sections.filter(sect => sect._slides.some(slide => slide._slideNum === fromSlideNum))[0]
 
-		options.sectionTitle = sectAlreadyInUse ? this.sections[this.sections.length - 1].title : null
-
-		return this.addSlide(options)
+		return this.addSlide({ ...options, sectionTitle: section?.title || null })
 	}
 
 	/**
@@ -516,6 +514,7 @@ export default class PptxGenJS implements IPresentationProps {
 			zip.file('docProps/core.xml', genXml.makeXmlCore(this.title, this.subject, this.author, this.revision)) // TODO: pass only `this` like below! 20200206
 			zip.file('ppt/_rels/presentation.xml.rels', genXml.makeXmlPresentationRels(this.slides))
 			zip.file('ppt/theme/theme1.xml', genXml.makeXmlTheme(this))
+			zip.file('ppt/theme/theme2.xml', genXml.makeXmlTheme(this)) // NOTE: notesMaster needs its own theme (sharing theme1 triggers "needs repair")
 			zip.file('ppt/presentation.xml', genXml.makeXmlPresentation(this))
 			zip.file('ppt/presProps.xml', genXml.makeXmlPresProps())
 			zip.file('ppt/tableStyles.xml', genXml.makeXmlTableStyles())
@@ -554,7 +553,7 @@ export default class PptxGenJS implements IPresentationProps {
 					return await zip.generateAsync({ type: 'nodebuffer', compression: props.compression ? 'DEFLATE' : 'STORE' })
 				} else if (props.outputType) {
 					// B: Node [fs]: Output type user option or default
-					return await zip.generateAsync({ type: props.outputType })
+					return await zip.generateAsync({ type: props.outputType, compression: props.compression ? 'DEFLATE' : 'STORE' })
 				} else {
 					// C: Browser: Output blob as app/ms-pptx
 					return await zip.generateAsync({ type: 'blob', compression: props.compression ? 'DEFLATE' : 'STORE' })
@@ -609,7 +608,7 @@ export default class PptxGenJS implements IPresentationProps {
 			console.warn('[WARNING] writeFile(string) is deprecated - pass { fileName } instead.')
 			props = { fileName: props }
 		}
-		const { fileName: rawName = 'Presentation.pptx', compression = false } = props as WriteFileProps
+		const { fileName: rawName = 'Presentation.pptx', compression = false } = (props || {}) as WriteFileProps
 		const fileName = rawName.toLowerCase().endsWith('.pptx') ? rawName : `${rawName}.pptx`
 
 		// STEP 3: Get the binary/Blob from exportPresentation()
@@ -673,14 +672,15 @@ export default class PptxGenJS implements IPresentationProps {
 			if (tmpLayout) slideLayout = tmpLayout
 		}
 
+		const slideNumber = this.slides.length + 1
 		const newSlide = new Slide({
-			addSlide: this.addNewSlide,
+			addSlide: options => this.addNewSlide(options, slideNumber),
 			getSlide: this.getSlide,
 			presLayout: this.presLayout,
 			setSlideNum: this.setSlideNumber,
 			slideId: this.slides.length + 256,
 			slideRId: this.slides.length + 2,
-			slideNumber: this.slides.length + 1,
+			slideNumber,
 			slideLayout,
 		})
 
@@ -752,7 +752,7 @@ export default class PptxGenJS implements IPresentationProps {
 			_relsChart: [],
 			_relsMedia: [],
 			_slide: null,
-			_slideNum: 1000 + this.slideLayouts.length + 1,
+			_slideNum: LAYOUT_NUM_BASE + this.slideLayouts.length + 1,
 			_slideNumberProps: propsClone.slideNumber || null,
 			_slideObjects: [],
 			background: propsClone.background || null,
