@@ -19,7 +19,7 @@ const node = (...args) => {
 test('import and require give the same class', () => {
 	const script = `import { createRequire } from 'node:module'
 		import PptxGenJS from '${name}'
-		console.log(PptxGenJS === createRequire(${JSON.stringify(path.join(root, 'package.json'))})('${name}'), typeof new PptxGenJS().addSlide)`
+		console.log(String(PptxGenJS === createRequire(${JSON.stringify(path.join(root, 'package.json'))})('${name}')), typeof new PptxGenJS().addSlide)`
 	assert.equal(node('--input-type=module', '-e', script).output, 'true function')
 })
 
