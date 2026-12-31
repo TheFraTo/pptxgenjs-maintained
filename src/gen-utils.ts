@@ -26,7 +26,7 @@ export function getSmartParseNumber (size: Coord, xyDir: 'X' | 'Y', layout: Pres
 
 	// CASE 2: Number is already converted to something other than inches
 	// Assume any number greater than 100 sure isnt inches! Just return it (assume value is EMU already).
-	if (typeof size === 'number' && size >= 100) return size
+	if (typeof size === 'number' && size >= 100) return Math.round(size) // (decimals are not allowed)
 
 	// CASE 3: Percentage (ex: '50%')
 	if (typeof size === 'string' && size.includes('%')) {
@@ -119,9 +119,9 @@ export function getImageExtension (name: string): string {
 export function inch2Emu (inches: number | string): number {
 	// NOTE: Provide Caller Safety: Numbers may get conv<->conv during flight, so be kind and do some simple checks to ensure inches were passed
 	// Any value over 100 damn sure isnt inches, so lets assume its in EMU already, therefore, just return the same value
-	if (typeof inches === 'number' && inches > 100) return inches
+	if (typeof inches === 'number' && inches > 100) return Math.round(inches)
 	if (typeof inches === 'string') inches = Number(inches.replace(/in*/gi, ''))
-	return Math.round(EMU * inches)
+	return Math.round(EMU * inches) || 0 // (NaN makes the file unreadable)
 }
 
 /**
@@ -256,6 +256,29 @@ export function genXmlColorSelection (props: Color | ShapeFillProps | ShapeLineP
 	}
 
 	return outText
+}
+
+/**
+ * Creates `a:effectLst` with the shadow of a shape, text, image or chart
+ * @param {ShadowProps} options - shadow options
+ * @param {ShadowProps} defaults - defaults for unspecified properties in `options`
+ * @see http://officeopenxml.com/drwSp-effects.php
+ * @example { type: 'outer', blur: 3, offset: 2, angle: 90, color: '000000', opacity: 0.35, rotateWithShape: true }
+ * @returns {string} XML string
+ */
+export function createShadowElement (options: ShadowProps, defaults: ShadowProps): string {
+	const opts: ShadowProps = { ...defaults }
+	Object.keys(options).forEach(key => { if (options[key] !== undefined && options[key] !== null) opts[key] = options[key] })
+	if (opts.type === 'none') return '<a:effectLst/>'
+
+	// NOTE: a distance cannot be negative: go the other way instead
+	const angle = (Number(opts.angle) || 0) + (Number(opts.offset) < 0 ? 180 : 0)
+	const attrs = `blurRad="${Math.abs(valToPts(opts.blur))}" dist="${Math.abs(valToPts(opts.offset))}" dir="${Math.round((angle % 360) * 60000)}"`
+	const color = createColorElement(opts.color, `<a:alpha val="${Math.round(opts.opacity * 100000)}"/>`)
+
+	return opts.type === 'inner'
+		? `<a:effectLst><a:innerShdw ${attrs}>${color}</a:innerShdw></a:effectLst>`
+		: `<a:effectLst><a:outerShdw ${attrs} sx="100000" sy="100000" kx="0" ky="0" algn="bl" rotWithShape="${opts.rotateWithShape ? 1 : 0}">${color}</a:outerShdw></a:effectLst>`
 }
 
 /**

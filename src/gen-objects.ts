@@ -60,6 +60,18 @@ import {
 	valToPts,
 } from './gen-utils'
 
+/** Names that are often used, but that PowerPoint does not know: it removes the shape and "repairs" the file */
+const SHAPE_ALIASES: Record<string, string> = {
+	circle: SHAPE_TYPE.OVAL,
+	oval: SHAPE_TYPE.OVAL,
+	rectangle: SHAPE_TYPE.RECTANGLE,
+	roundedRectangle: SHAPE_TYPE.ROUNDED_RECTANGLE,
+	square: SHAPE_TYPE.RECTANGLE,
+	star: SHAPE_TYPE['5_POINT_STAR'],
+}
+
+const getShapeName = (shape: SHAPE_NAME): SHAPE_NAME => (SHAPE_ALIASES[shape] || shape) as SHAPE_NAME
+
 /** counter for included charts (used for index in their filenames) */
 let _chartCounter = 0
 
@@ -671,7 +683,7 @@ export function addShapeDefinition(target: PresSlide, shapeName: SHAPE_NAME, opt
 	options.line = options.line || { type: 'none' }
 	const newObject: ISlideObject = {
 		_type: SLIDE_OBJECT_TYPES.text,
-		shape: shapeName || SHAPE_TYPE.RECTANGLE,
+		shape: getShapeName(shapeName) || SHAPE_TYPE.RECTANGLE,
 		options,
 		text: null,
 	}
@@ -998,7 +1010,7 @@ export function addTableDefinition(
 export function addTextDefinition(target: PresSlide, text: TextProps[], opts: TextPropsOptions, isPlaceholder: boolean): void {
 	const newObject: ISlideObject = {
 		_type: isPlaceholder ? SLIDE_OBJECT_TYPES.placeholder : SLIDE_OBJECT_TYPES.text,
-		shape: (opts?.shape) || SHAPE_TYPE.RECTANGLE,
+		shape: getShapeName(opts?.shape) || SHAPE_TYPE.RECTANGLE,
 		text: !text || text.length === 0 ? [{ text: '', options: null }] : text,
 		options: opts || {},
 	}
@@ -1030,6 +1042,7 @@ export function addTextDefinition(target: PresSlide, text: TextProps[], opts: Te
 			// B:
 			if (itemOpts.shape === SHAPE_TYPE.LINE) {
 				// ShapeLineProps defaults
+				itemOpts.line = itemOpts.line || {}
 				const newLineOpts: ShapeLineProps = {
 					type: itemOpts.line.type || 'solid',
 					color: itemOpts.line.color || DEF_SHAPE_LINE_COLOR,

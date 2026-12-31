@@ -35,6 +35,7 @@ import {
 	convertRotationDegrees,
 	createColorElement,
 	createGlowElement,
+	createShadowElement,
 	encodeXmlEntities,
 	genXmlColorSelection,
 	getSmartParseNumber,
@@ -99,6 +100,83 @@ const ImageSizingXml = {
 	},
 }
 
+/** Name of the adjustment that `rectRadius` sets, for the shapes that have rounded (or cut) corners, etc. */
+const RADIUS_ADJUSTMENTS: Record<string, string> = {
+	bevel: 'adj',
+	can: 'adj',
+	foldedCorner: 'adj',
+	octagon: 'adj',
+	plaque: 'adj',
+	round1Rect: 'adj',
+	round2DiagRect: 'adj1',
+	round2SameRect: 'adj1',
+	roundRect: 'adj',
+	snip1Rect: 'adj',
+	snip2DiagRect: 'adj1',
+	snip2SameRect: 'adj1',
+	snipRoundRect: 'adj1',
+}
+
+/**
+ * Cell margin (TRBL) from a number or an array. Anything else would end up as `NaN` in the file, so use the default margin instead
+ * @param {TableCellProps['margin']} margin - margin option
+ * @return {number[]} four numbers
+ */
+function getCellMargin (margin: TableCellProps['margin']): number[] {
+	const sides = [0, 1, 2, 3].map(idx => {
+		const side = Array.isArray(margin) ? margin[idx] : typeof margin === 'number' ? margin : null
+		return side === null || side === undefined ? NaN : Number(side)
+	})
+	return sides.every(side => isNaN(side)) ? DEF_CELL_MARGIN_IN : sides.map(side => side || 0)
+}
+
+/**
+ * Build row arrays into an actual grid to match the XML (ISSUE #36)
+ * - row arrays can arrive "lopsided" as in row1:[1,2,3] row2:[3] when first two cols rowspan!
+ * - every row must have the same number of cells, or PowerPoint will repair the file: missing ones are added
+ * @example (A0:rowspan=3, B1:rowspan=2, C1:colspan=2)
+ *  /------|------|------|------\
+ *  |  A0  |  B0  |  C0  |  D0  |
+ *  |      |  B1  |  C1  |      |
+ *  |      |      |  C2  |  D2  |
+ *  \------|------|------|------/
+ * @param {TableCell[][]} tableRows - rows (they are not modified)
+ * @return {TableCell[][]} rows with a cell for each column
+ */
+function getTableGrid (tableRows: TableCell[][]): TableCell[][] {
+	// A: add _hmerge cell for colspan. should reserve rowspan
+	const rows = tableRows.map(cells => {
+		const newCells: TableCell[] = []
+		cells.forEach(cell => {
+			newCells.push(cell)
+			for (let idx = 1; idx < Number(cell.options?.colspan || 1); idx++) {
+				newCells.push({ _type: SLIDE_OBJECT_TYPES.tablecell, options: { rowspan: cell.options.rowspan }, _hmerge: true })
+			}
+		})
+		return newCells
+	})
+
+	// B: add _vmerge cell for rowspan. should reserve colspan/_hmerge
+	rows.forEach((cells, rIdx) => {
+		const nextRow = rows[rIdx + 1]
+		if (!nextRow) return
+		cells.forEach((cell, cIdx) => {
+			const rowspan = cell._rowContinue || Number(cell.options?.rowspan)
+			if (rowspan > 1) {
+				nextRow.splice(cIdx, 0, { _type: SLIDE_OBJECT_TYPES.tablecell, options: { colspan: cell.options?.colspan }, _rowContinue: rowspan - 1, _vmerge: true, _hmerge: cell._hmerge })
+			}
+		})
+	})
+
+	// C: complete the rows that are too short
+	const colCount = Math.max(...rows.map(cells => cells.length))
+	rows.forEach(cells => {
+		while (cells.length < colCount) cells.push({ _type: SLIDE_OBJECT_TYPES.tablecell, text: '', options: {} })
+	})
+
+	return rows
+}
+
 /**
  * Transforms a slide or slideLayout to resulting XML string - Creates `ppt/slide*.xml`
  * @param {PresSlide|SlideLayout} slideObject - slide object created within createSlideObject
@@ -135,7 +213,6 @@ function slideObjectToXml (slide: PresSlide | SlideLayout): string {
 		let objTabOpts: ObjectOptions = null
 		let intColCnt = 0
 		let intColW = 0
-		let cellOpts: TableCellProps = null
 		let strXml: string = null
 		const sizing: ObjectOptions['sizing'] = slideItemObj.options?.sizing
 		const rounding = slideItemObj.options?.rounding
@@ -159,6 +236,10 @@ function slideObjectToXml (slide: PresSlide | SlideLayout): string {
 		if (typeof slideItemObj.options.w !== 'undefined') cx = getSmartParseNumber(slideItemObj.options.w, 'X', slide._presLayout)
 		if (typeof slideItemObj.options.h !== 'undefined') cy = getSmartParseNumber(slideItemObj.options.h, 'Y', slide._presLayout)
 
+		// A negative size makes the file unreadable
+		cx = Math.max(cx, 0)
+		cy = Math.max(cy, 0)
+
 		// Set w/h now that smart parse is done
 		let imgWidth = cx
 		let imgHeight = cy
@@ -178,18 +259,11 @@ function slideObjectToXml (slide: PresSlide | SlideLayout): string {
 		// B: Add OBJECT to the current Slide
 		switch (slideItemObj._type) {
 			case SLIDE_OBJECT_TYPES.table:
-				arrTabRows = slideItemObj.arrTabRows
+				// NOTE: Copy the rows, as cells are added below (otherwise they would be added again each time the presentation is exported)
+				arrTabRows = getTableGrid(slideItemObj.arrTabRows)
 				objTabOpts = slideItemObj.options
-				intColCnt = 0
+				intColCnt = arrTabRows[0].length
 				intColW = 0
-
-				// Calc number of columns
-				// NOTE: Cells may have a colspan, so merely taking the length of the [0] (or any other) row is not
-				// ....: sufficient to determine column count. Therefore, check each cell for a colspan and total cols as reqd
-				arrTabRows[0].forEach(cell => {
-					cellOpts = cell.options || null
-					intColCnt += cellOpts?.colspan ? Number(cellOpts.colspan) : 1
-				})
 
 				// STEP 1: Start Table XML
 				// NOTE: Non-numeric cNvPr id values will trigger "presentation needs repair" type warning in MS-PPT-2013
@@ -213,10 +287,7 @@ function slideObjectToXml (slide: PresSlide | SlideLayout): string {
 				if (Array.isArray(objTabOpts.colW)) {
 					strXml += '<a:tblGrid>'
 					for (let col = 0; col < intColCnt; col++) {
-						let w = inch2Emu(objTabOpts.colW[col])
-						if (w == null || isNaN(w)) {
-							w = (typeof slideItemObj.options.w === 'number' ? slideItemObj.options.w : 1) / intColCnt
-						}
+						const w = inch2Emu(objTabOpts.colW[col]) || (typeof slideItemObj.options.w === 'number' ? slideItemObj.options.w / intColCnt : EMU)
 						strXml += `<a:gridCol w="${Math.round(w)}"/>`
 					}
 					strXml += '</a:tblGrid>'
@@ -230,52 +301,7 @@ function slideObjectToXml (slide: PresSlide | SlideLayout): string {
 					strXml += '</a:tblGrid>'
 				}
 
-				// STEP 3: Build our row arrays into an actual grid to match the XML we will be building next (ISSUE #36)
-				// Note row arrays can arrive "lopsided" as in row1:[1,2,3] row2:[3] when first two cols rowspan!,
-				// so a simple loop below in XML building wont suffice to build table correctly.
-				// We have to build an actual grid now
-				/*
-					EX: (A0:rowspan=3, B1:rowspan=2, C1:colspan=2)
-
-					/------|------|------|------\
-					|  A0  |  B0  |  C0  |  D0  |
-					|      |  B1  |  C1  |      |
-					|      |      |  C2  |  D2  |
-					\------|------|------|------/
-				*/
-				// A: add _hmerge cell for colspan. should reserve rowspan
-				arrTabRows.forEach(cells => {
-					for (let cIdx = 0; cIdx < cells.length;) {
-						const cell = cells[cIdx]
-						const colspan = cell.options?.colspan
-						const rowspan = cell.options?.rowspan
-						if (colspan && colspan > 1) {
-							const vMergeCells = new Array(colspan - 1).fill(undefined).map(() => {
-								return { _type: SLIDE_OBJECT_TYPES.tablecell, options: { rowspan }, _hmerge: true } as const
-							})
-							cells.splice(cIdx + 1, 0, ...vMergeCells)
-							cIdx += colspan
-						} else {
-							cIdx += 1
-						}
-					}
-				})
-				// B: add _vmerge cell for rowspan. should reserve colspan/_hmerge
-				arrTabRows.forEach((cells, rIdx) => {
-					const nextRow = arrTabRows[rIdx + 1]
-					if (!nextRow) return
-					cells.forEach((cell, cIdx) => {
-						const rowspan = cell._rowContinue || cell.options?.rowspan
-						const colspan = cell.options?.colspan
-						const _hmerge = cell._hmerge
-						if (rowspan && rowspan > 1) {
-							const hMergeCell = { _type: SLIDE_OBJECT_TYPES.tablecell, options: { colspan }, _rowContinue: rowspan - 1, _vmerge: true, _hmerge } as const
-							nextRow.splice(cIdx, 0, hMergeCell)
-						}
-					})
-				})
-
-				// STEP 4: Build table rows/cells
+				// STEP 3: Build table rows/cells
 				arrTabRows.forEach((cells, rIdx) => {
 					// A: Table Height provided without rowH? Then distribute rows
 					let intRowH = 0 // IMPORTANT: Default must be zero for auto-sizing to work
@@ -296,7 +322,7 @@ function slideObjectToXml (slide: PresSlide | SlideLayout): string {
 						const cell: TableCell = cellObj
 
 						const cellSpanAttrs = {
-							rowSpan: cell.options?.rowspan > 1 ? cell.options.rowspan : undefined,
+							rowSpan: Math.min(cell.options?.rowspan, arrTabRows.length - rIdx) > 1 ? Math.min(cell.options.rowspan, arrTabRows.length - rIdx) : undefined,
 							gridSpan: cell.options?.colspan > 1 ? cell.options.colspan : undefined,
 							vMerge: cell._vmerge ? 1 : undefined,
 							hMerge: cell._hmerge ? 1 : undefined,
@@ -338,14 +364,13 @@ function slideObjectToXml (slide: PresSlide | SlideLayout): string {
 						fillColor = fillColor || cellOpts.fill ? cellOpts.fill : ''
 						const cellFill = fillColor ? genXmlColorSelection(fillColor) : ''
 
-						let cellMargin = cellOpts.margin === 0 || cellOpts.margin ? cellOpts.margin : DEF_CELL_MARGIN_IN
-						if (!Array.isArray(cellMargin) && typeof cellMargin === 'number') cellMargin = [cellMargin, cellMargin, cellMargin, cellMargin]
+						const cellMargin = getCellMargin(cellOpts.margin)
 						/** FUTURE: DEPRECATED:
 						 * - Backwards-Compat: Oops! Discovered we were still using points for cell margin before v3.8.0 (UGH!)
 						 * - We cant introduce a breaking change before v4.0, so...
 						 */
 						let cellMarginXml = ''
-						if (cellMargin[0] >= 1) {
+						if (cellMargin.some(margin => margin >= 1)) {
 							cellMarginXml = ` marL="${valToPts(cellMargin[3])}" marR="${valToPts(cellMargin[1])}" marT="${valToPts(cellMargin[0])}" marB="${valToPts(
 								cellMargin[2]
 							)}"`
@@ -394,13 +419,13 @@ function slideObjectToXml (slide: PresSlide | SlideLayout): string {
 					strXml += '</a:tr>'
 				})
 
-				// STEP 5: Complete table
+				// STEP 4: Complete table
 				strXml += '      </a:tbl>'
 				strXml += '    </a:graphicData>'
 				strXml += '  </a:graphic>'
 				strXml += '</p:graphicFrame>'
 
-				// STEP 6: Set table XML
+				// STEP 5: Set table XML
 				strSlideXml += strXml
 				break
 
@@ -505,7 +530,11 @@ function slideObjectToXml (slide: PresSlide | SlideLayout): string {
 				} else {
 					strSlideXml += '<a:prstGeom prst="' + slideItemObj.shape + '"><a:avLst>'
 					if (slideItemObj.options.rectRadius) {
-						strSlideXml += `<a:gd name="adj" fmla="val ${Math.round((slideItemObj.options.rectRadius * EMU * 100000) / Math.min(cx, cy))}"/>`
+						// NOTE: An adjustment that the shape does not have triggers "needs repair"
+						const adjName = RADIUS_ADJUSTMENTS[slideItemObj.shape]
+						if (adjName && Math.min(cx, cy) > 0) {
+							strSlideXml += `<a:gd name="${adjName}" fmla="val ${Math.round((slideItemObj.options.rectRadius * EMU * 100000) / Math.min(cx, cy))}"/>`
+						}
 					} else if (slideItemObj.options.angleRange) {
 						for (let i = 0; i < 2; i++) {
 							const angle = slideItemObj.options.angleRange[i]
@@ -535,19 +564,7 @@ function slideObjectToXml (slide: PresSlide | SlideLayout): string {
 
 				// EFFECTS > SHADOW: REF: @see http://officeopenxml.com/drwSp-effects.php
 				if (slideItemObj.options.shadow && slideItemObj.options.shadow.type !== 'none') {
-					slideItemObj.options.shadow.type = slideItemObj.options.shadow.type || 'outer'
-					slideItemObj.options.shadow.blur = valToPts(slideItemObj.options.shadow.blur || 8)
-					slideItemObj.options.shadow.offset = valToPts(slideItemObj.options.shadow.offset || 4)
-					slideItemObj.options.shadow.angle = Math.round((slideItemObj.options.shadow.angle || 270) * 60000)
-					slideItemObj.options.shadow.opacity = Math.round((slideItemObj.options.shadow.opacity || 0.75) * 100000)
-					slideItemObj.options.shadow.color = slideItemObj.options.shadow.color || DEF_TEXT_SHADOW.color
-
-					strSlideXml += '<a:effectLst>'
-					strSlideXml += ` <a:${slideItemObj.options.shadow.type}Shdw ${slideItemObj.options.shadow.type === 'outer' ? 'sx="100000" sy="100000" kx="0" ky="0" algn="bl" rotWithShape="0"' : ''} blurRad="${slideItemObj.options.shadow.blur}" dist="${slideItemObj.options.shadow.offset}" dir="${slideItemObj.options.shadow.angle}">`
-					strSlideXml += ` <a:srgbClr val="${slideItemObj.options.shadow.color}">`
-					strSlideXml += ` <a:alpha val="${slideItemObj.options.shadow.opacity}"/></a:srgbClr>`
-					strSlideXml += ' </a:outerShdw>'
-					strSlideXml += '</a:effectLst>'
+					strSlideXml += createShadowElement(slideItemObj.options.shadow, DEF_TEXT_SHADOW as ShadowProps)
 				}
 
 				/* TODO: FUTURE: Text wrapping (copied from MS-PPTX export)
@@ -614,7 +631,11 @@ function slideObjectToXml (slide: PresSlide | SlideLayout): string {
 					const boxX = getSmartParseNumber(sizing.x || 0, 'X', slide._presLayout)
 					const boxY = getSmartParseNumber(sizing.y || 0, 'Y', slide._presLayout)
 
-					strSlideXml += ImageSizingXml[sizing.type]({ w: imgWidth, h: imgHeight }, { w: boxW, h: boxH, x: boxX, y: boxY })
+					// NOTE: `contain` and `cover` only need the ratio of the image: use w/h as they were given, as pixels above and below 100 are not parsed the same way
+					const { w: optW, h: optH } = slideItemObj.options
+					const imgSize = sizing.type !== 'crop' && Number(optW) > 0 && Number(optH) > 0 ? { w: Number(optW), h: Number(optH) } : { w: imgWidth, h: imgHeight }
+
+					strSlideXml += ImageSizingXml[sizing.type](imgSize, { w: boxW, h: boxH, x: boxX, y: boxY })
 					imgWidth = boxW
 					imgHeight = boxH
 				} else {
@@ -630,19 +651,7 @@ function slideObjectToXml (slide: PresSlide | SlideLayout): string {
 
 				// EFFECTS > SHADOW: REF: @see http://officeopenxml.com/drwSp-effects.php
 				if (slideItemObj.options.shadow && slideItemObj.options.shadow.type !== 'none') {
-					slideItemObj.options.shadow.type = slideItemObj.options.shadow.type || 'outer'
-					slideItemObj.options.shadow.blur = valToPts(slideItemObj.options.shadow.blur || 8)
-					slideItemObj.options.shadow.offset = valToPts(slideItemObj.options.shadow.offset || 4)
-					slideItemObj.options.shadow.angle = Math.round((slideItemObj.options.shadow.angle || 270) * 60000)
-					slideItemObj.options.shadow.opacity = Math.round((slideItemObj.options.shadow.opacity || 0.75) * 100000)
-					slideItemObj.options.shadow.color = slideItemObj.options.shadow.color || DEF_TEXT_SHADOW.color
-
-					strSlideXml += '<a:effectLst>'
-					strSlideXml += `<a:${slideItemObj.options.shadow.type}Shdw ${slideItemObj.options.shadow.type === 'outer' ? 'sx="100000" sy="100000" kx="0" ky="0" algn="bl" rotWithShape="0"' : ''} blurRad="${slideItemObj.options.shadow.blur}" dist="${slideItemObj.options.shadow.offset}" dir="${slideItemObj.options.shadow.angle}">`
-					strSlideXml += `<a:srgbClr val="${slideItemObj.options.shadow.color}">`
-					strSlideXml += `<a:alpha val="${slideItemObj.options.shadow.opacity}"/></a:srgbClr>`
-					strSlideXml += `</a:${slideItemObj.options.shadow.type}Shdw>`
-					strSlideXml += '</a:effectLst>'
+					strSlideXml += createShadowElement(slideItemObj.options.shadow, DEF_TEXT_SHADOW as ShadowProps)
 				}
 				strSlideXml += '</p:spPr>'
 				strSlideXml += '</p:pic>'
@@ -875,7 +884,7 @@ function genXmlParagraphProperties (textObj: ISlideObject | TextProps, isDefault
 
 		// OPTION: indent
 		if (textObj.options.indentLevel && !isNaN(Number(textObj.options.indentLevel)) && textObj.options.indentLevel > 0) {
-			paragraphPropXml += ` lvl="${textObj.options.indentLevel}"`
+			paragraphPropXml += ` lvl="${Math.min(Math.round(textObj.options.indentLevel), 8)}"`
 		}
 
 		// OPTION: Paragraph Spacing: Before/After
@@ -892,13 +901,11 @@ function genXmlParagraphProperties (textObj: ISlideObject | TextProps, isDefault
 		if (typeof textObj.options.bullet === 'object') {
 			if (textObj?.options?.bullet?.indent) bulletMarL = valToPts(textObj.options.bullet.indent)
 
-			if (textObj.options.bullet.type) {
-				if (textObj.options.bullet.type.toString().toLowerCase() === 'number') {
-					paragraphPropXml += ` marL="${textObj.options.indentLevel && textObj.options.indentLevel > 0 ? bulletMarL + bulletMarL * textObj.options.indentLevel : bulletMarL
-					}" indent="-${bulletMarL}"`
-					strXmlBullet = `<a:buSzPct val="100000"/><a:buFont typeface="+mj-lt"/><a:buAutoNum type="${textObj.options.bullet.style || 'arabicPeriod'}" startAt="${textObj.options.bullet.numberStartAt || textObj.options.bullet.startAt || '1'
-					}"/>`
-				}
+			if (textObj.options.bullet.type?.toString().toLowerCase() === 'number') {
+				paragraphPropXml += ` marL="${textObj.options.indentLevel && textObj.options.indentLevel > 0 ? bulletMarL + bulletMarL * textObj.options.indentLevel : bulletMarL
+				}" indent="-${bulletMarL}"`
+				strXmlBullet = `<a:buSzPct val="100000"/><a:buFont typeface="+mj-lt"/><a:buAutoNum type="${textObj.options.bullet.style || 'arabicPeriod'}" startAt="${textObj.options.bullet.numberStartAt || textObj.options.bullet.startAt || '1'
+				}"/>`
 			} else if (textObj.options.bullet.characterCode) {
 				let bulletCode = `&#x${textObj.options.bullet.characterCode};`
 
@@ -990,18 +997,17 @@ function genXmlTextRunProperties (opts: ObjectOptions | TextPropsOptions, isDefa
 	runProps += opts.charSpacing ? ` spc="${Math.round(opts.charSpacing * 100)}" kern="0"` : '' // IMPORTANT: Also disable kerning; otherwise text won't actually expand
 	runProps += ' dirty="0">'
 	// Color / Font / Highlight / Outline are children of <a:rPr>, so add them now before closing the runProperties tag
-	if (opts.color || opts.fontFace || opts.outline || (typeof opts.underline === 'object' && opts.underline.color)) {
-		if (opts.outline && typeof opts.outline === 'object') {
-			runProps += `<a:ln w="${valToPts(opts.outline.size || 0.75)}">${genXmlColorSelection(opts.outline.color || 'FFFFFF')}</a:ln>`
-		}
-		if (opts.color) runProps += genXmlColorSelection({ color: opts.color, transparency: opts.transparency })
-		if (opts.highlight) runProps += `<a:highlight>${createColorElement(opts.highlight)}</a:highlight>`
-		if (typeof opts.underline === 'object' && opts.underline.color) runProps += `<a:uFill>${genXmlColorSelection(opts.underline.color)}</a:uFill>`
-		if (opts.glow) runProps += `<a:effectLst>${createGlowElement(opts.glow, DEF_TEXT_GLOW)}</a:effectLst>`
-		if (opts.fontFace) {
-			// NOTE: 'cs' = Complex Script, 'ea' = East Asian (use "-120" instead of "0" - per Issue #174); ea must come first (Issue #174)
-			runProps += `<a:latin typeface="${encodeXmlEntities(opts.fontFace)}" pitchFamily="34" charset="0"/><a:ea typeface="${encodeXmlEntities(opts.fontFace)}" pitchFamily="34" charset="-122"/><a:cs typeface="${encodeXmlEntities(opts.fontFace)}" pitchFamily="34" charset="-120"/>`
-		}
+	// NOTE: their order matters (`CT_TextCharacterProperties`)
+	if (opts.outline && typeof opts.outline === 'object') {
+		runProps += `<a:ln w="${valToPts(opts.outline.size || 0.75)}">${genXmlColorSelection(opts.outline.color || 'FFFFFF')}</a:ln>`
+	}
+	if (opts.color) runProps += genXmlColorSelection({ color: opts.color, transparency: opts.transparency })
+	if (opts.glow) runProps += `<a:effectLst>${createGlowElement(opts.glow, DEF_TEXT_GLOW)}</a:effectLst>`
+	if (opts.highlight) runProps += `<a:highlight>${createColorElement(opts.highlight)}</a:highlight>`
+	if (typeof opts.underline === 'object' && opts.underline.color) runProps += `<a:uFill>${genXmlColorSelection(opts.underline.color)}</a:uFill>`
+	if (opts.fontFace) {
+		// NOTE: 'cs' = Complex Script, 'ea' = East Asian (use "-120" instead of "0" - per Issue #174); ea must come first (Issue #174)
+		runProps += `<a:latin typeface="${encodeXmlEntities(opts.fontFace)}" pitchFamily="34" charset="0"/><a:ea typeface="${encodeXmlEntities(opts.fontFace)}" pitchFamily="34" charset="-122"/><a:cs typeface="${encodeXmlEntities(opts.fontFace)}" pitchFamily="34" charset="-120"/>`
 	}
 
 	// Hyperlink support
@@ -1157,7 +1163,7 @@ function genXmlBodyProperties (slideObject: ISlideObject | TableCell): string {
  * @returns XML containing the param object's text and formatting
  */
 export function genXmlTextBody (slideObj: ISlideObject | TableCell): string {
-	const opts: ObjectOptions = slideObj.options || {}
+	const opts: ObjectOptions = { ...slideObj.options } // NOTE: options are copied (here and below) as they are changed while XML is created, and it can be created several times
 	let tmpTextObjects: TextProps[] = []
 	const arrTextObjects: TextProps[] = []
 
@@ -1207,7 +1213,7 @@ export function genXmlTextBody (slideObj: ISlideObject | TableCell): string {
 		if (!itext.text) itext.text = ''
 
 		// A: Set options
-		itext.options = itext.options || opts || {}
+		itext.options = { ...(itext.options || opts) }
 		if (idx === 0 && itext.options && !itext.options.bullet && opts.bullet) itext.options.bullet = opts.bullet
 
 		// B: Cast to text-object and fix line-breaks (if needed)
@@ -1220,8 +1226,7 @@ export function genXmlTextBody (slideObj: ISlideObject | TableCell): string {
 		// NOTE: Filter for trailing lineBreak prevents the creation of an empty textObj as the last item
 		if (itext.text.includes(CRLF) && itext.text.match(/\n$/g) === null) {
 			itext.text.split(CRLF).forEach(line => {
-				itext.options.breakLine = true
-				arrTextObjects.push({ text: line, options: itext.options })
+				arrTextObjects.push({ text: line, options: { ...itext.options, breakLine: true } })
 			})
 		} else {
 			arrTextObjects.push(itext)
@@ -1234,8 +1239,8 @@ export function genXmlTextBody (slideObj: ISlideObject | TableCell): string {
 	arrTextObjects.forEach((textObj, idx) => {
 		// A: Align or Bullet trigger new line
 		if (arrTexts.length > 0 && (textObj.options.align || opts.align)) {
-			// Only start a new paragraph when align *changes*
-			if (textObj.options.align !== arrTextObjects[idx - 1].options.align) {
+			// Only start a new paragraph when align *changes*, or for each bullet
+			if (textObj.options.bullet || textObj.options.align !== arrTextObjects[idx - 1].options.align) {
 				arrLines.push(arrTexts)
 				arrTexts = []
 			}
@@ -1267,8 +1272,12 @@ export function genXmlTextBody (slideObj: ISlideObject | TableCell): string {
 
 		// A: Start paragraph, add paraProps
 		strSlideXml += '<a:p>'
-		// NOTE: `rtlMode` is like other opts, its propagated up to each text:options, so just check the 1st one
-		let paragraphPropXml = `<a:pPr ${line[0].options?.rtlMode ? ' rtl="1" ' : ''}`
+		// NOTE: There is one `a:pPr` per paragraph, before the runs: use the first value set in the line, then the one of the parent shape
+		const paragraphOpts = { ...line[0].options }
+		;['align', 'indentLevel', 'lineSpacing', 'lineSpacingMultiple', 'paraSpaceAfter', 'paraSpaceBefore', 'rtlMode', 'tabStops'].forEach(key => {
+			paragraphOpts[key] = line.map(textObj => textObj.options[key]).find(Boolean) || opts[key]
+		})
+		strSlideXml += genXmlParagraphProperties({ options: paragraphOpts }, false).replace('<a:pPr></a:pPr>', '') // IMPORTANT: Empty "pPr" blocks will generate needs-repair/corrupt msg
 
 		// B: Start paragraph, loop over lines and add text runs
 		line.forEach((textObj, idx) => {
@@ -1280,17 +1289,7 @@ export function genXmlTextBody (slideObj: ISlideObject | TableCell): string {
 				strSlideXml += '<a:br/>'
 			}
 
-			// B: Inherit pPr-type options from parent shape's `options`
-			textObj.options.align = textObj.options.align || opts.align
-			textObj.options.lineSpacing = textObj.options.lineSpacing || opts.lineSpacing
-			textObj.options.lineSpacingMultiple = textObj.options.lineSpacingMultiple || opts.lineSpacingMultiple
-			textObj.options.indentLevel = textObj.options.indentLevel || opts.indentLevel
-			textObj.options.paraSpaceBefore = textObj.options.paraSpaceBefore || opts.paraSpaceBefore
-			textObj.options.paraSpaceAfter = textObj.options.paraSpaceAfter || opts.paraSpaceAfter
-			paragraphPropXml = genXmlParagraphProperties(textObj, false)
-
-			strSlideXml += paragraphPropXml.replace('<a:pPr></a:pPr>', '') // IMPORTANT: Empty "pPr" blocks will generate needs-repair/corrupt msg
-			// C: Inherit any main options (color, fontSize, etc.)
+			// B: Inherit any main options (color, fontSize, etc.)
 			// NOTE: We only pass the text.options to genXmlTextRun (not the Slide.options),
 			// so the run building function cant just fallback to Slide.color, therefore, we need to do that here before passing options below.
 			// FILTER RULE: Hyperlinks should not inherit `color` from main options (let PPT default to local color, eg: blue on MacOS)
@@ -1300,10 +1299,10 @@ export function genXmlTextBody (slideObj: ISlideObject | TableCell): string {
 				if (key !== 'bullet' && !textObj.options[key]) textObj.options[key] = val
 			})
 
-			// D: Add formatted textrun
+			// C: Add formatted textrun
 			strSlideXml += genXmlTextRun(textObj)
 
-			// E: Flag close fontSize for empty [lineBreak] elements
+			// D: Flag close fontSize for empty [lineBreak] elements
 			if ((!textObj.text && opts.fontSize) || textObj.options.fontSize) {
 				reqsClosingFontSize = true
 				opts.fontSize = opts.fontSize || textObj.options.fontSize

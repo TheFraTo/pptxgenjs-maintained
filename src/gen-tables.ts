@@ -335,7 +335,8 @@ export function getSlidesForTableRows(tableRows: TableCell[][] = [], tableProps:
 		if (tableProps.verbose && iRow === 0) console.log(`| SLIDE [${tableRowSlides.length}]: emuSlideTabH ...... = ${(emuSlideTabH / EMU).toFixed(1)} `)
 
 		// D: --==[[ BUILD DATA SET ]]==-- (iterate over cells: split text into lines[], set `lineHeight`)
-		row.forEach((cell, iCell) => {
+		let iCol = 0 // index of the first column of the cell (not the same as `iCell` after a colspan)
+		row.forEach(cell => {
 			const newCell: TableCell = {
 				_type: SLIDE_OBJECT_TYPES.tablecell,
 				_lines: null,
@@ -355,10 +356,12 @@ export function getSlidesForTableRows(tableRows: TableCell[][] = [], tableProps:
 			newCell.options.autoPageCharWeight = tableProps.autoPageCharWeight ? tableProps.autoPageCharWeight : null
 
 			// E-3: **MAIN** Parse cell contents into lines based upon col width, font, etc
-			let totalColW = tableProps.colW[iCell]
-			if (cell.options.colspan && Array.isArray(tableProps.colW)) {
-				totalColW = tableProps.colW.filter((_cell, idx) => idx >= iCell && idx < idx + cell.options.colspan).reduce((prev, curr) => prev + curr)
+			const colspan = Number(cell.options.colspan) || 1
+			let totalColW = tableProps.colW[iCol]
+			if (colspan > 1 && Array.isArray(tableProps.colW)) {
+				totalColW = tableProps.colW.slice(iCol, iCol + colspan).reduce((prev, curr) => prev + curr, 0)
 			}
+			iCol += colspan
 
 			// E-4: Create lines based upon available column width
 			newCell._lines = parseTextToLines(cell, totalColW, false)
