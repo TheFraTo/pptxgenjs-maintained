@@ -25,6 +25,7 @@ export default {
 	plugins: [
 		resolve({ preferBuiltins: true }),
 		commonjs(),
-		typescript({ typescript: require("typescript") }),
+		// NOTE: explicit `include`: the default pattern of the plugin (`*.ts+(|x)`) is no longer matched by patched picomatch versions
+		typescript({ typescript: require("typescript"), include: ["src/**/*.ts"] }),
 	]
 };
