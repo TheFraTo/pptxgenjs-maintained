@@ -1,5 +1,5 @@
 // Validates .pptx files (and the workbooks embedded in their charts) with Microsoft's Open XML SDK.
-// Usage: dotnet run --project test/openxml -- <file-or-folder> [...]
+// Usage: dotnet run --project tests/openxml -- <file-or-folder> [...]
 // Exit code: 0 when every file is valid, 1 otherwise.
 using DocumentFormat.OpenXml;
 using DocumentFormat.OpenXml.Packaging;
@@ -48,8 +48,13 @@ foreach (var file in files)
 
 return total == 0 ? 0 : 1;
 
+// The schema wants `notesMasterIdLst` before `sldIdLst`. The library writes it after on purpose: PowerPoint is reported to
+// refuse files with the other order (see `makeXmlPresentation` in src/gen-xml.ts), and it opens this one.
+static bool IsKnown(ValidationErrorInfo e) =>
+    e.Part?.Uri.ToString() == "/ppt/presentation.xml" && e.Description.Contains("notesMasterIdLst");
+
 static IEnumerable<string> Describe(IEnumerable<ValidationErrorInfo> errors) =>
-    errors.Select(e => $"{e.Part?.Uri}: {e.Description} [{e.Path?.XPath}]");
+    errors.Where(e => !IsKnown(e)).Select(e => $"{e.Part?.Uri}: {e.Description} [{e.Path?.XPath}]");
 
 static IEnumerable<OpenXmlPart> AllParts(OpenXmlPackage package)
 {
