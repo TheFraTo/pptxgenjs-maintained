@@ -4533,7 +4533,9 @@ function createSvgPngPreview(rel) {
                 reject(new Error(`ERROR! Unable to load image (image.onerror): ${rel.path}`));
             };
             // C: Load image
-            image.src = typeof rel.data === 'string' ? rel.data : IMG_BROKEN;
+            // NOTE: `data` can come without `data:` (ex: "image/svg+xml;base64,..."), which the browser would read as a path
+            const data = typeof rel.data === 'string' ? rel.data : IMG_BROKEN;
+            image.src = data.startsWith('data:') ? data : `data:${data}`;
         });
     });
 }
