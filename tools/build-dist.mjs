@@ -3,6 +3,7 @@
  * - pptxgen.cjs.js / pptxgen.es.js: CommonJS and ES modules (JSZip is a dependency)
  * - pptxgen.min.js: browser script (expects a global `JSZip`)
  * - pptxgen.bundle.js: browser script with JSZip included (also copied to the browser demo)
+ * - types/index.d.mts: same as `index.d.ts`, for ES modules (TypeScript reads a `.d.ts` file of this package as CommonJS)
  *
  * USAGE: `npm run ship`
  */
@@ -36,5 +37,6 @@ await writeScript('pptxgen.min.js', ['src/bld/pptxgen.js'])
 await writeScript('pptxgen.bundle.js', ['libs/jszip.min.js', 'libs/polyfill.min.js', 'src/bld/pptxgen.js'])
 
 for (const name of ['pptxgen.bundle.js', 'pptxgen.bundle.js.map']) copyFileSync(`dist/${name}`, `demos/browser/js/${name}`)
+copyFileSync('types/index.d.ts', 'types/index.d.mts')
 
 console.log(`dist/ built (version ${version})`)
